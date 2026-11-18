@@ -108,9 +108,25 @@ is itself risky, use `mesh run --no-beacon` (listen only) or `--no-lan`.
 
 ### Device seizure
 
-`identity.key` and `anonymous.key` are stored **unencrypted**. Whoever gets
-the data directory can sign as you and link every one of your thread-anonymous
-replies. Planned: passphrase encryption at rest.
+Keys (`identity.key`, `anonymous.key`, the link key and site keys) are
+stored unencrypted **unless you set a passphrase** (`mesh identity lock`, or
+Passphrase… in the phone app's menu). Without one, whoever gets the data
+directory can sign as you and link every one of your thread-anonymous
+replies.
+
+With a passphrase the keys are encrypted (Argon2id, 64 MiB, then
+XChaCha20-Poly1305; SPEC.md §12.1). Limits:
+
+- A weak passphrase can be guessed offline; Argon2id only slows that down.
+- While SocialMesh is running, the keys are in memory: a device taken
+  unlocked and running gives them up.
+- Copies written before the passphrase was set may survive on flash or
+  disk until overwritten. For full protection, set a passphrase on a new
+  home before creating keys, or start a fresh identity after locking.
+- The posts, sites and peers in the store are not encrypted; only the keys
+  are. Your own anonymous posts are still not distinguishable from relayed
+  ones there (below).
+- Forgetting the passphrase loses the keys; there is no recovery.
 
 Anonymous posts themselves are stored identically to anonymous posts relayed
 for others, so the object store alone doesn't show which ones you wrote. The
@@ -233,7 +249,8 @@ saw and agreed to.
 
 ## Known gaps to close before public use
 
-1. Passphrase-protected keys at rest.
+1. ~~Passphrase-protected keys at rest~~: done (SPEC.md §12.1). Still
+   open: encrypting the store itself.
 2. Clock sanity policy for `created_ms` (currently the author's unverified claim).
 3. Cover for receiving: a device fetching a file right after it's posted can hint at interest.
 4. Independent security review of the secure channel, handshake and object format.

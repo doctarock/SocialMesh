@@ -36,12 +36,30 @@ object Mesh {
 
     val running: Boolean get() = handle != 0L
 
+    /** Set by the unlock dialog just before starting; cleared once used. */
+    @Volatile var passphrase: String? = null
+
+    fun home(context: Context): File = File(context.applicationContext.filesDir, "mesh")
+
+    /** The keys are encrypted and the node isn't running: starting needs the passphrase. */
+    fun needsPassphrase(context: Context): Boolean = !running && Native.isLocked(home(context).absolutePath)
+
+    fun isEncrypted(): Boolean = call { Native.isEncrypted(it) } ?: false
+
+    /** Set/change/remove; slow (about a second): call off the main thread. Throws on a wrong current passphrase. */
+    fun setPassphrase(current: String?, new: String?) {
+        call { Native.setPassphrase(it, current, new) } ?: throw RuntimeException("Start SocialMesh first")
+    }
+
     /** Start the node if it isn't running. Blocks: call it off the main thread. Throws if the node can't start. */
     @Synchronized
     fun start(context: Context) {
         if (handle != 0L) return
         val app = context.applicationContext
-        handle = Native.start(File(app.filesDir, "mesh").absolutePath, true, true)
+        // The passphrase is used once and forgotten: a restart asks again.
+        val p = passphrase
+        passphrase = null
+        handle = Native.start(home(app).absolutePath, true, true, p)
         // Android drops LAN broadcasts (LAN discovery) unless an app holds this.
         multicast = try {
             app.getSystemService(WifiManager::class.java)?.createMulticastLock("socialmesh")?.apply {

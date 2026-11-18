@@ -32,6 +32,7 @@ pub extern "system" fn Java_org_socialmesh_android_Native_start(
     home: JString,
     beacon: jboolean,
     lan: jboolean,
+    passphrase: JString,
 ) -> jlong {
     let home: String = match env.get_string(&home) {
         Ok(s) => s.into(),
@@ -40,8 +41,9 @@ pub extern "system" fn Java_org_socialmesh_android_Native_start(
             return 0;
         }
     };
+    let passphrase = if passphrase.is_null() { None } else { jstr(&mut env, &passphrase) };
     let opts = Options { beacon: beacon != JNI_FALSE, lan: lan != JNI_FALSE };
-    match Mobile::start(&PathBuf::from(home), opts) {
+    match Mobile::start_unlocked(&PathBuf::from(home), opts, passphrase.as_deref()) {
         Ok(m) => Box::into_raw(Box::new(m)) as jlong,
         Err(e) => {
             throw(&mut env, format!("{e:#}"));
@@ -497,5 +499,43 @@ pub extern "system" fn Java_org_socialmesh_android_Native_removeHost(
             throw(&mut env, format!("{e:#}"));
             JNI_FALSE
         }
+    }
+}
+
+// ---- passphrase --------------------------------------------------------------
+
+/// Whether the keys in `home` are encrypted (before starting).
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_isLocked(mut env: JNIEnv, _: JClass, home: JString) -> jboolean {
+    match jstr(&mut env, &home) {
+        Some(h) if Mobile::is_locked(std::path::Path::new(&h)) => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+/// Whether the running node's keys are encrypted.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_isEncrypted(_: JNIEnv, _: JClass, handle: jlong) -> jboolean {
+    match mobile(handle) {
+        Some(m) if m.locked() => JNI_TRUE,
+        _ => JNI_FALSE,
+    }
+}
+
+/// Set, change or (with `new` null) remove the passphrase. Throws on a
+/// wrong current passphrase (`WRONG_PASSPHRASE…`) or one too short.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_setPassphrase(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    current: JString,
+    new: JString,
+) {
+    let Some(m) = mobile(handle) else { return };
+    let current = if current.is_null() { None } else { jstr(&mut env, &current) };
+    let new = if new.is_null() { None } else { jstr(&mut env, &new) };
+    if let Err(e) = m.set_passphrase(current.as_deref(), new.as_deref()) {
+        throw(&mut env, format!("{e:#}"));
     }
 }

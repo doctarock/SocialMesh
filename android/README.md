@@ -100,6 +100,16 @@ linked with by themselves; tap one to keep it for when you're elsewhere.
 There's no internet-wide search for nodes: that would need a central
 directory. Share addresses and invitations instead.
 
+## Passphrase
+
+**⋮ → Passphrase…** (while SocialMesh is running) encrypts your keys on the
+phone: your identity, anonymous replies, link and site keys. SocialMesh then
+asks for the passphrase each time it starts; if Android restarts it in the
+background, a notification says it's locked. Changing or removing it needs
+the current passphrase. Forget it and the keys are gone. Posts and sites in
+the store aren't encrypted, and keys written before the passphrase was set
+may survive in flash until overwritten.
+
 ## Sites
 
 **Sites** lists the web pages this phone holds (SPEC.md §10); they arrive

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Passphrase for keys at rest** (SPEC.md §12.1): identity, anonymous,
+  link and site keys can be encrypted under a passphrase (Argon2id,
+  XChaCha20-Poly1305). `mesh identity lock` / `unlock`; other commands ask
+  for it or read `MESH_PASSPHRASE`. On Android, ⋮ → Passphrase…, with an
+  unlock prompt at start. An interrupted lock or unlock loses nothing.
+
 ## 0.3.0 (2026-11-18)
 
 Apps: sites with code that runs with no network, and phones that work

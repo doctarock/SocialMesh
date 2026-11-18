@@ -164,5 +164,6 @@ first repeated node, which fluffs.
    slots in without protocol changes.
 3. ~~Cover traffic~~ for attachment runs: done (SPEC.md §5.6). Still open:
    cover for plain anonymous posts (a single STEM) and adaptive rates.
-4. **Encrypted storage** with a passphrase, to shrink A5 further.
+4. **Encrypted storage** with a passphrase, to shrink A5 further. Keys
+   are done (SPEC.md §12.1); the object store is still plain.
 5. **External review** of all of the above.

@@ -10,7 +10,17 @@ object Native {
     }
 
     /** Open or create the node in [home] and start it. Throws on failure. */
-    @JvmStatic external fun start(home: String, beacon: Boolean, lan: Boolean): Long
+    /** [passphrase]: if the keys are encrypted. Throws `LOCKED…` / `WRONG_PASSPHRASE…` when it's needed or wrong. */
+    @JvmStatic external fun start(home: String, beacon: Boolean, lan: Boolean, passphrase: String?): Long
+
+    /** Whether the keys in [home] are encrypted (asked before starting). */
+    @JvmStatic external fun isLocked(home: String): Boolean
+
+    /** Whether the running node's keys are encrypted. */
+    @JvmStatic external fun isEncrypted(handle: Long): Boolean
+
+    /** Set, change, or ([new] null) remove the passphrase; [current] must match one that's set. Throws. */
+    @JvmStatic external fun setPassphrase(handle: Long, current: String?, new: String?)
 
     @JvmStatic external fun stop(handle: Long)
 

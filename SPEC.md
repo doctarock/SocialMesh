@@ -705,3 +705,45 @@ route (§5.5) with coarse times, like anonymous posts. A person may choose
 to sign with their posting identity instead.
 
 Counts are advisory: anyone can make many keys.
+
+## 12. Local storage
+
+Not part of the wire protocol: how a node keeps its secrets on its own
+disk, so homes move between the desktop and phone apps.
+
+### 12.1 Secret files and the passphrase lock
+
+A home's secret files are `identity.key`, `anonymous.key`, `link.key`
+(when the link key is kept) and `sites/<name>.key`. Each holds one 32-byte
+secret, either **plain** (64 hex digits) or **encrypted**:
+
+```text
+locked1:<hex nonce, 24 bytes>:<hex ciphertext, 48 bytes>
+```
+
+XChaCha20-Poly1305 under the **home key** (32 random bytes), with associated data
+`socialmesh secret file <path relative to the home, / separated>`, so an
+encrypted file can't be swapped for another.
+
+A home is **locked** when it holds a file `lock`:
+
+```text
+socialmesh-lock 1
+argon2id m=<KiB> t=<passes> p=<lanes>
+salt <hex, 16 bytes>
+key <hex nonce, 24 bytes> <hex wrapped home key, 48 bytes>
+```
+
+The wrapped home key is the home key encrypted with XChaCha20-Poly1305
+under Argon2id(passphrase, salt) with those parameters, 32 bytes output
+(new locks: m = 65 536, t = 3, p = 1), associated data
+`socialmesh home key`; failing to unwrap it means a wrong passphrase.
+Passphrases are at least 8 characters.
+
+Locking makes a random home key, writes `lock`, then rewrites each secret
+file encrypted. Changing the passphrase rewrites only `lock`, wrapping the
+same home key with a fresh salt. Unlocking rewrites the files plain, then
+removes `lock`. Every write goes to a
+temporary file then renames, and readers accept both forms whatever the
+state, so an interrupted lock or unlock loses nothing and the next one
+finishes the job.

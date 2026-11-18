@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -349,8 +351,109 @@ class MainActivity : Activity() {
 
     private fun startNode() {
         if (Mesh.running) return
+        if (Mesh.needsPassphrase(this) && Mesh.passphrase == null) {
+            askToUnlock(null)
+            return
+        }
         linked.text = "Starting…"
         startForegroundService(MeshService.startIntent(this))
+    }
+
+    // ---- passphrase ---------------------------------------------------------------
+
+    private fun passwordField(hint: String): EditText = EditText(this).apply {
+        this.hint = hint
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        isSingleLine = true
+    }
+
+    private fun fields(vararg views: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = Ui.dp(this@MainActivity, 20)
+        setPadding(p, Ui.dp(this@MainActivity, 8), p, 0)
+        for (v in views) addView(v)
+    }
+
+    /** The keys are encrypted: ask for the passphrase, then start. */
+    private fun askToUnlock(error: String?) {
+        val field = passwordField("Passphrase")
+        AlertDialog.Builder(this)
+            .setTitle("Unlock SocialMesh")
+            .setMessage(error ?: "Your keys on this phone are encrypted. Enter your passphrase to start.")
+            .setView(fields(field))
+            .setPositiveButton("Unlock") { _, _ ->
+                Mesh.passphrase = field.text.toString()
+                linked.text = "Unlocking…"
+                startForegroundService(MeshService.startIntent(this))
+            }
+            .setNegativeButton("Not now") { _, _ -> showState() }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** Set, change or remove the passphrase. */
+    private fun passphraseSettings() {
+        if (!Mesh.running) {
+            say("Start SocialMesh first.")
+            return
+        }
+        val encrypted = Mesh.isEncrypted()
+        val current = passwordField("Current passphrase")
+        val new = passwordField(if (encrypted) "New passphrase" else "Passphrase (8 characters or more)")
+        val again = passwordField("Again")
+        val explain = "Your keys (who you are, your anonymous replies, your sites) are stored on this phone. " +
+            "With a passphrase they're encrypted: someone who takes the phone can't use them without it. " +
+            "SocialMesh asks for it each time it starts.\n\nIf you forget it, your keys can't be recovered."
+        val b = AlertDialog.Builder(this)
+            .setTitle(if (encrypted) "Change passphrase" else "Set a passphrase")
+            .setMessage(explain)
+            .setView(if (encrypted) fields(current, new, again) else fields(new, again))
+            .setPositiveButton(if (encrypted) "Change" else "Set") { _, _ ->
+                val n = new.text.toString()
+                when {
+                    n != again.text.toString() -> say("The two didn't match; nothing changed.")
+                    n.length < 8 -> say("A passphrase needs 8 characters or more.")
+                    else -> applyPassphrase(if (encrypted) current.text.toString() else null, n)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+        if (encrypted) {
+            b.setNeutralButton("Remove") { _, _ -> applyPassphrase(current.text.toString(), null) }
+        }
+        b.show()
+    }
+
+    private fun applyPassphrase(current: String?, new: String?) {
+        say(if (new == null) "Removing the passphrase…" else "Encrypting your keys…")
+        Thread {
+            val error = try {
+                Mesh.setPassphrase(current, new)
+                null
+            } catch (e: RuntimeException) {
+                e.message ?: "failed"
+            }
+            runOnUiThread {
+                when {
+                    error == null && new == null -> say("Passphrase removed. Your keys are stored unencrypted.")
+                    error == null -> say("Passphrase set. Your keys are encrypted on this phone.")
+                    error.startsWith("WRONG_PASSPHRASE") -> say("That isn't the current passphrase; nothing changed.")
+                    else -> say("Couldn't change it: $error")
+                }
+            }
+        }.start()
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, MENU_PASSPHRASE, 0, "Passphrase…")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == MENU_PASSPHRASE) {
+            passphraseSettings()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     // ---- state ------------------------------------------------------------------
@@ -367,7 +470,11 @@ class MainActivity : Activity() {
                 maybeAskModemMic()
             }
         }
-        if (line.startsWith("Could not start")) say(line)
+        when {
+            line.contains("WRONG_PASSPHRASE") -> askToUnlock("That passphrase doesn't unlock SocialMesh. Try again.")
+            line.contains("LOCKED") -> askToUnlock(null)
+            line.startsWith("Could not start") -> say(line)
+        }
     }
 
     private fun showState() {
@@ -462,6 +569,7 @@ class MainActivity : Activity() {
         private const val REQ_ENABLE = 2
         private const val REQ_MIC = 3
         private const val REQ_MODEM_MIC = 4
+        private const val MENU_PASSPHRASE = 1
         private const val PLAY = "Play"
         private const val LISTEN = "Listen"
     }

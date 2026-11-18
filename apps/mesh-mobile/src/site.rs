@@ -3,7 +3,7 @@
 //! the desktop viewer, and carry out an app's requests.
 
 use crate::{push_json_str, Mobile};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use mesh_crypto::Digest;
 use mesh_object::{create, Author};
 use mesh_site::app::{self, page_headers, prepare_page, script_headers, RESERVED};
@@ -24,15 +24,9 @@ fn find(m: &Mobile, address: &str) -> Result<Site> {
     m.node.with_store(|s| mesh_site::find(s, address))
 }
 
-/// Same file and format as the CLI (`anonymous.key`, hex), so a home
-/// folder works with both.
+/// Same file as the CLI (`anonymous.key`), so a home folder works with both.
 fn anonymous_secret(m: &Mobile) -> Result<[u8; 32]> {
-    let path = m.home.join("anonymous.key");
-    if !path.exists() {
-        std::fs::write(&path, hex::encode(mesh_crypto::random_bytes::<32>()))?;
-    }
-    let raw = hex::decode(std::fs::read_to_string(&path)?.trim()).context("anonymous.key is not hex")?;
-    raw.try_into().map_err(|_| anyhow::anyhow!("anonymous.key has the wrong length"))
+    m.read_or_create_secret(&m.home.join("anonymous.key"))
 }
 
 impl Mobile {

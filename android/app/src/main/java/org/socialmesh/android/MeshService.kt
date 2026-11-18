@@ -69,6 +69,8 @@ class MeshService : Service() {
                     Mesh.start(this)
                 } catch (e: RuntimeException) {
                     Mesh.report("Could not start: ${e.message}")
+                    // Restarted by Android with no one to type the passphrase: say so.
+                    if (e.message?.startsWith("LOCKED") == true) showLocked()
                     stopSelf()
                 }
             }, "mesh-start").start()
@@ -100,6 +102,18 @@ class MeshService : Service() {
             }
         }
         startForeground(NOTIFICATION_ID, notification(text), base)
+    }
+
+    private fun showLocked() {
+        val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("SocialMesh is locked")
+            .setContentText("Open it and enter your passphrase to start again.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(LOCKED_ID, n)
     }
 
     private fun statusText(): String {
@@ -139,6 +153,7 @@ class MeshService : Service() {
         private const val TAG = "SocialMesh"
         private const val CHANNEL = "running"
         private const val NOTIFICATION_ID = 1
+        private const val LOCKED_ID = 2
         private const val ACTION_STOP = "org.socialmesh.android.STOP"
         private const val ACTION_REFRESH = "org.socialmesh.android.REFRESH"
 

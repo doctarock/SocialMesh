@@ -9,7 +9,8 @@
 //! (`org.socialmesh.android.Native`). Every call is blocking and safe from
 //! any thread.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
+use mesh_crypto::vault::{Vault, VaultError};
 use mesh_crypto::{Digest, Keypair};
 use mesh_discovery::LanDiscovery;
 use mesh_node::{Config, Event as NodeEvent, Node, Running};
@@ -50,15 +51,36 @@ pub struct Mobile {
     node_events: Mutex<broadcast::Receiver<NodeEvent>>,
     me: Keypair,
     home: std::path::PathBuf,
+    /// The home's keys (encrypted under a passphrase, or not).
+    vault: Mutex<Vault>,
     ears: Mutex<sound::Ears>,
     rt: tokio::runtime::Runtime,
 }
 
 impl Mobile {
-    /// Open (or create) the node in `home` and start it.
+    /// Open (or create) the node in `home` and start it. Fails if the
+    /// home's keys are encrypted (see [`Mobile::start_unlocked`]).
     pub fn start(home: &Path, opts: Options) -> Result<Mobile> {
+        Self::start_unlocked(home, opts, None)
+    }
+
+    /// Whether `home`'s keys are encrypted under a passphrase.
+    pub fn is_locked(home: &Path) -> bool {
+        Vault::is_locked(home)
+    }
+
+    /// Start, with the passphrase if the keys are encrypted. Errors begin
+    /// `LOCKED` (none given) or `WRONG_PASSPHRASE`, so the app can ask.
+    pub fn start_unlocked(home: &Path, opts: Options, passphrase: Option<&str>) -> Result<Mobile> {
         std::fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
-        let me = load_or_create_identity(home)?;
+        let vault = match Vault::open(home, passphrase) {
+            Ok(v) => v,
+            Err(VaultError::NeedsPassphrase) => bail!("LOCKED: SocialMesh's keys are encrypted; enter the passphrase"),
+            Err(VaultError::WrongPassphrase) => bail!("WRONG_PASSPHRASE: that passphrase doesn't unlock SocialMesh"),
+            Err(e) => return Err(e.into()),
+        };
+        // Same file as the CLI (`identity.key`), so a home works with both.
+        let me = Keypair::from_seed(&vault.read_or_create(&home.join("identity.key"))?);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let _enter = rt.enter();
 
@@ -90,6 +112,7 @@ impl Mobile {
             node_events: Mutex::new(node_events),
             me,
             home: home.to_path_buf(),
+            vault: Mutex::new(vault),
             ears: Mutex::new(sound::Ears::default()),
             rt,
         })
@@ -232,16 +255,45 @@ fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// Same file and format as the CLI (`identity.key`, hex seed), so a home
-/// directory works with both.
-fn load_or_create_identity(home: &Path) -> Result<Keypair> {
-    let path = home.join("identity.key");
-    if !path.exists() {
-        std::fs::write(&path, hex::encode(mesh_crypto::random_bytes::<32>()))?;
+impl Mobile {
+    /// Read a secret file of this home (plain or encrypted).
+    pub(crate) fn read_secret(&self, path: &Path) -> Result<[u8; 32]> {
+        Ok(self.vault.lock().unwrap().read(path)?)
     }
-    let raw = hex::decode(std::fs::read_to_string(&path)?.trim()).context("identity.key is not hex")?;
-    let seed: [u8; 32] = raw.try_into().map_err(|_| anyhow::anyhow!("identity.key has the wrong length"))?;
-    Ok(Keypair::from_seed(&seed))
+
+    pub(crate) fn read_or_create_secret(&self, path: &Path) -> Result<[u8; 32]> {
+        Ok(self.vault.lock().unwrap().read_or_create(path)?)
+    }
+
+    pub(crate) fn write_secret(&self, path: &Path, secret: &[u8; 32]) -> Result<()> {
+        Ok(self.vault.lock().unwrap().write(path, secret)?)
+    }
+
+    /// Whether this node's keys are encrypted.
+    pub fn locked(&self) -> bool {
+        self.vault.lock().unwrap().locked()
+    }
+
+    /// Set, change (`new`) or remove (`None`) the passphrase. If there is
+    /// one, `current` must match it: someone with the phone unlocked
+    /// shouldn't be able to change it. Errors as [`Mobile::start_unlocked`].
+    pub fn set_passphrase(&self, current: Option<&str>, new: Option<&str>) -> Result<()> {
+        let mut vault = self.vault.lock().unwrap();
+        if vault.locked() {
+            match Vault::open(&self.home, current) {
+                Ok(_) => {}
+                Err(VaultError::NeedsPassphrase | VaultError::WrongPassphrase) => {
+                    bail!("WRONG_PASSPHRASE: that isn't the current passphrase")
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        *vault = match new {
+            Some(p) => vault.set_passphrase(p)?,
+            None => vault.remove_passphrase()?,
+        };
+        Ok(())
+    }
 }
 
 #[cfg(test)]

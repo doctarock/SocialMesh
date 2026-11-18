@@ -92,3 +92,36 @@ fn identity_survives_a_restart_and_matches_the_cli_format() {
     let key = std::fs::read_to_string(dir.path().join("identity.key")).unwrap();
     assert_eq!(key.trim().len(), 64, "hex seed, like `mesh init`");
 }
+
+#[test]
+fn a_passphrase_locks_the_keys_and_the_same_identity_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = Options { beacon: false, lan: false };
+    let m = Mobile::start(dir.path(), opts).unwrap();
+    let (me, _) = m.ids();
+    m.publish_site(socialmesh::SiteTarget::New, "Flyer", "index.html", vec![("index.html".into(), b"<p>hi".to_vec())], false)
+        .unwrap();
+    assert!(!m.locked());
+    assert!(m.set_passphrase(None, Some("short")).is_err(), "too short");
+    m.set_passphrase(None, Some("correct horse")).unwrap();
+    assert!(m.locked());
+    // Changing it needs the current one.
+    assert!(m.set_passphrase(Some("wrong horse"), Some("x y z w v u")).unwrap_err().to_string().starts_with("WRONG_PASSPHRASE"));
+    drop(m);
+
+    assert!(Mobile::is_locked(dir.path()));
+    let key = std::fs::read_to_string(dir.path().join("identity.key")).unwrap();
+    assert!(key.starts_with("locked1:"), "{key}");
+    let err = Mobile::start(dir.path(), opts).err().unwrap().to_string();
+    assert!(err.starts_with("LOCKED"), "{err}");
+    let err = Mobile::start_unlocked(dir.path(), opts, Some("nope nope")).err().unwrap().to_string();
+    assert!(err.starts_with("WRONG_PASSPHRASE"), "{err}");
+
+    let m = Mobile::start_unlocked(dir.path(), opts, Some("correct horse")).unwrap();
+    assert_eq!(m.ids().0, me, "same identity after unlocking");
+    assert!(m.my_sites_json().unwrap().contains(r#""key":"flyer""#), "site keys readable");
+    m.set_passphrase(Some("correct horse"), None).unwrap();
+    drop(m);
+    assert!(!Mobile::is_locked(dir.path()));
+    assert_eq!(Mobile::start(dir.path(), opts).unwrap().ids().0, me);
+}
