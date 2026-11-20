@@ -127,6 +127,22 @@ object Mesh {
 
     fun feedJson(limit: Int): String? = call { Native.feedJson(it, limit) }
 
+    /** Post or reply; null if the node isn't running. Throws with the reason it was refused. */
+    fun post(text: String, parent: String?, anonymous: Boolean, photos: ByteArray?): String? =
+        call { Native.post(it, text, parent, anonymous, photos) }
+
+    fun thread(id: String): String? = call { Native.thread(it, id) }
+
+    fun photo(id: String, index: Int): ByteArray? = call { Native.photo(it, id, index) }
+
+    fun mute(author: String, on: Boolean) = call { Native.mute(it, author, on) }
+
+    fun setHideOwnerless(on: Boolean) = call { Native.setHideOwnerless(it, on) }
+
+    fun filtersJson(): String? = call { Native.filtersJson(it) }
+
+    fun anonymousInThread(id: String): String? = call { Native.anonymousInThread(it, id) }
+
     /** Live links, "peer medium" per line. */
     fun links(): String? = call { Native.links(it) }
 

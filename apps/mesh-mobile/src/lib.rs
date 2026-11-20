@@ -11,10 +11,9 @@
 
 use anyhow::{bail, Context, Result};
 use mesh_crypto::vault::{Vault, VaultError};
-use mesh_crypto::{Digest, Keypair};
+use mesh_crypto::Keypair;
 use mesh_discovery::LanDiscovery;
 use mesh_node::{Config, Event as NodeEvent, Node, Running};
-use mesh_object::{create, Author, Content, VerifiedObject};
 use mesh_store::Store;
 use mesh_transport_ble::{codec, BleDiscovery, BleRadio, BleTransport, Command, Event as BleEvent};
 use mesh_transport_tcp::{TcpTransport, DEFAULT_PORT};
@@ -26,10 +25,12 @@ use tokio::sync::{broadcast, mpsc};
 
 pub mod jni;
 mod hosts;
+mod posts;
 mod site;
 mod site_publish;
 mod sound;
 
+pub use posts::MAX_PHOTOS;
 pub use site::ViewFile;
 pub use site_publish::SiteTarget;
 
@@ -147,25 +148,12 @@ impl Mobile {
 
     /// Publish a signed text post, announced from this device. Returns its id.
     pub fn publish(&self, text: &str) -> Result<String> {
-        let obj = create(Content::post(text), Author::Signed(&self.me))?;
-        self.node.publish(&obj)?;
-        Ok(obj.id().to_hex())
+        self.post(text, None, false, &[])
     }
 
-    /// Newest top-level posts as a JSON array of
-    /// `{"id","author","mine","created_ms","body"}`.
+    /// Newest top-level posts as JSON (see [`Mobile::feed`]).
     pub fn feed_json(&self, limit: usize) -> Result<String> {
-        let me = self.me.public().id();
-        let roots = self.node.with_store(|s| s.roots(limit))?;
-        let mut out = String::from("[");
-        for (i, o) in roots.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            push_post(&mut out, o, me);
-        }
-        out.push(']');
-        Ok(out)
+        self.feed(limit)
     }
 
     /// The next thing worth telling the user, as a line of text, or `None`
@@ -213,28 +201,15 @@ fn describe(ev: &NodeEvent) -> Option<String> {
         NodeEvent::ObjectReceived { object, .. } => match mesh_object::site::SiteManifest::of(object.object()) {
             Some(Ok(m)) => format!("New site \"{}\"", m.title),
             Some(Err(_)) => return None,
+            None if object.object().parent.is_some() => format!("New reply {}", object.id().short()),
             None => format!("New post {}", object.id().short()),
         },
+        NodeEvent::AttachmentComplete { manifest } => format!("Downloaded file {}", manifest.short()),
         NodeEvent::Discovered { medium, .. } => format!("Found a node via {medium}"),
         NodeEvent::LinkKeyRotated { id } => format!("New link key {}", id.short()),
         NodeEvent::Listening(a) => format!("Listening on {a}"),
         _ => return None,
     })
-}
-
-fn push_post(out: &mut String, o: &VerifiedObject, me: Digest) {
-    let obj = o.object();
-    let author = obj.author.as_ref().map(|a| a.id());
-    let _ = write!(out, "{{\"id\":\"{}\",\"author\":", o.id().to_hex());
-    match author {
-        Some(a) => {
-            let _ = write!(out, "\"{}\"", a.short());
-        }
-        None => out.push_str("null"),
-    }
-    let _ = write!(out, ",\"mine\":{},\"created_ms\":{},\"body\":", author == Some(me), obj.created_ms);
-    push_json_str(out, &obj.body);
-    out.push('}');
 }
 
 fn push_json_str(out: &mut String, s: &str) {

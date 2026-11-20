@@ -37,8 +37,7 @@ class MainActivity : Activity() {
     private lateinit var who: TextView
     private lateinit var linked: TextView
     private lateinit var toggle: Button
-    private lateinit var input: EditText
-    private lateinit var post: Button
+    private lateinit var composer: Composer
     private lateinit var feed: LinearLayout
     private lateinit var log: TextView
     private lateinit var logToggle: TextView
@@ -77,34 +76,9 @@ class MainActivity : Activity() {
         }
         column.addView(status)
 
-        // Write.
-        input = EditText(this).apply {
-            hint = "Write a post"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            minLines = 2
-            maxLines = 8
-            gravity = Gravity.TOP or Gravity.START
-        }
-        post = Button(this).apply {
-            text = "Post"
-            setOnClickListener { publish() }
-        }
-        val compose = Ui.card(this).apply {
-            addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(
-                LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(
-                        Ui.note(this@MainActivity, "Signed by you. It reaches people as you meet them."),
-                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
-                    )
-                    addView(post)
-                },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
-            )
-        }
-        column.addView(compose)
+        // Write: text, photos, with your name or without.
+        composer = Composer(this) { refreshFeed() }
+        column.addView(composer.view)
 
         // Share.
         column.addView(Ui.heading(this, "Share"))
@@ -347,6 +321,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_ENABLE) Radios.update()
+        if (requestCode == Composer.REQ_PHOTOS && resultCode == RESULT_OK) composer.onPhotosPicked(data)
     }
 
     private fun startNode() {
@@ -445,15 +420,32 @@ class MainActivity : Activity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, MENU_PASSPHRASE, 0, "Passphrase…")
+        menu.add(0, MENU_HIDE_NAMELESS, 1, "Hide posts with no name").isCheckable = true
+        menu.add(0, MENU_MUTED, 2, "Muted people…")
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val hide = Mesh.filtersJson()?.let { org.json.JSONObject(it).optBoolean("hide_ownerless") } ?: false
+        menu.findItem(MENU_HIDE_NAMELESS)?.apply {
+            isChecked = hide
+            isEnabled = Mesh.running
+        }
+        menu.findItem(MENU_MUTED)?.isEnabled = Mesh.running
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == MENU_PASSPHRASE) {
-            passphraseSettings()
-            return true
+        when (item.itemId) {
+            MENU_PASSPHRASE -> passphraseSettings()
+            MENU_HIDE_NAMELESS -> {
+                Mesh.setHideOwnerless(!item.isChecked)
+                refreshFeed()
+            }
+            MENU_MUTED -> PostViews.mutedList(this) { refreshFeed() }
+            else -> return super.onOptionsItemSelected(item)
         }
-        return super.onOptionsItemSelected(item)
+        return true
     }
 
     // ---- state ------------------------------------------------------------------
@@ -462,7 +454,7 @@ class MainActivity : Activity() {
         log.text = (line + "\n" + log.text).take(4000)
         when {
             line == "Started" || line == "Stopped" || line.startsWith("Could not start") -> showState()
-            line.startsWith("New post") -> refreshFeed()
+            line.startsWith("New post") || line.startsWith("New reply") || line.startsWith("Downloaded") -> refreshFeed()
             line.startsWith("New link key") -> showState()
             line.startsWith("Connected") || line.startsWith("Disconnected") -> showLinks()
             line.startsWith("Bluetooth ") || line.startsWith("Sound modem") || line.startsWith("Media volume") -> {
@@ -517,25 +509,6 @@ class MainActivity : Activity() {
         modem.text = if (Modem.on) "Modem: on" else "Modem: off"
     }
 
-    private fun publish() {
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) {
-            input.error = "Write something first"
-            return
-        }
-        try {
-            if (Mesh.publish(text) == null) {
-                say("Start SocialMesh to post.")
-                return
-            }
-            input.setText("")
-            refreshFeed()
-            Toast.makeText(this, "Posted", Toast.LENGTH_SHORT).show()
-        } catch (e: RuntimeException) {
-            say("Post failed: ${e.message}")
-        }
-    }
-
     private fun refreshFeed() {
         feed.removeAllViews()
         val json = Mesh.feedJson(50)
@@ -550,17 +523,8 @@ class MainActivity : Activity() {
         }
         for (i in 0 until posts.length()) {
             val p = posts.getJSONObject(i)
-            val author = when {
-                p.getBoolean("mine") -> "You"
-                p.isNull("author") -> "Anonymous"
-                else -> p.getString("author")
-            }
-            feed.addView(
-                Ui.card(this).apply {
-                    addView(Ui.note(this@MainActivity, "$author · ${Ui.ago(p.getLong("created_ms"))}"))
-                    addView(Ui.text(this@MainActivity, p.getString("body"), 16f).apply { setTextIsSelectable(true) })
-                },
-            )
+            val id = p.getString("id")
+            feed.addView(PostViews.card(this, p, onTap = { ThreadActivity.open(this, id) }, onChanged = { refreshFeed() }))
         }
     }
 
@@ -570,6 +534,8 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 3
         private const val REQ_MODEM_MIC = 4
         private const val MENU_PASSPHRASE = 1
+        private const val MENU_HIDE_NAMELESS = 2
+        private const val MENU_MUTED = 3
         private const val PLAY = "Play"
         private const val LISTEN = "Listen"
     }

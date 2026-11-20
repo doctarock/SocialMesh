@@ -25,7 +25,7 @@ fn find(m: &Mobile, address: &str) -> Result<Site> {
 }
 
 /// Same file as the CLI (`anonymous.key`), so a home folder works with both.
-fn anonymous_secret(m: &Mobile) -> Result<[u8; 32]> {
+pub(crate) fn anonymous_secret(m: &Mobile) -> Result<[u8; 32]> {
     m.read_or_create_secret(&m.home.join("anonymous.key"))
 }
 

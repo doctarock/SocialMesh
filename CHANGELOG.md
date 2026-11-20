@@ -7,6 +7,11 @@
   XChaCha20-Poly1305). `mesh identity lock` / `unlock`; other commands ask
   for it or read `MESH_PASSPHRASE`. On Android, ⋮ → Passphrase…, with an
   unlock prompt at start. An interrupted lock or unlock loses nothing.
+- Android: **threads and replies** (tap a post), **anonymous posts and
+  replies** (ownerless posts; per-thread keys for replies; both by the
+  private route), **photos** (up to four per post, scaled and stripped of
+  metadata), and **filters**: mute an author (long-press), hide posts with
+  no name.
 
 ## 0.3.0 (2026-11-18)
 

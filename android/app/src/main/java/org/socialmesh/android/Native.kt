@@ -112,4 +112,28 @@ object Native {
         files: ByteArray,
         keepMetadata: Boolean,
     ): String?
+
+    /**
+     * Post, or reply to [parent] (null: a new thread). [anonymous]: no name on a new post; on a
+     * reply, this person's key for that thread only. [photos]: JPEG/PNG packed like publishSite's
+     * files, or null. Returns the post's ID; throws.
+     */
+    @JvmStatic external fun post(handle: Long, text: String, parent: String?, anonymous: Boolean, photos: ByteArray?): String?
+
+    /** {"anonymous_as", "posts": [post with "depth", or {"id","depth","muted":true}]}. */
+    @JvmStatic external fun thread(handle: Long, id: String): String?
+
+    /** A post's photo, or null while it hasn't arrived (it's then queued to download). */
+    @JvmStatic external fun photo(handle: Long, id: String, index: Int): ByteArray?
+
+    /** Mute or unmute an author, by the feed's "author_id". */
+    @JvmStatic external fun mute(handle: Long, author: String, on: Boolean)
+
+    @JvmStatic external fun setHideOwnerless(handle: Long, on: Boolean)
+
+    /** {"hide_ownerless": bool, "muted": [author id hex]}. */
+    @JvmStatic external fun filtersJson(handle: Long): String?
+
+    /** The short ID this person's anonymous replies in [id]'s thread show. */
+    @JvmStatic external fun anonymousInThread(handle: Long, id: String): String?
 }

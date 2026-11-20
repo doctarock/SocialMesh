@@ -38,10 +38,14 @@ fn driver(m: Arc<Mobile>, air: &SimAir, rt: &tokio::runtime::Runtime, x: f64) ->
     device
 }
 
-fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+fn wait_for(what: &str, f: impl FnMut() -> bool) {
+    wait_up_to(Duration::from_secs(20), what, f)
+}
+
+fn wait_up_to(limit: Duration, what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
-        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        assert!(start.elapsed() < limit, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -124,4 +128,41 @@ fn a_passphrase_locks_the_keys_and_the_same_identity_comes_back() {
     drop(m);
     assert!(!Mobile::is_locked(dir.path()));
     assert_eq!(Mobile::start(dir.path(), opts).unwrap().ids().0, me);
+}
+
+#[test]
+fn a_photo_and_an_anonymous_reply_reach_the_other_phone() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let air = {
+        let _g = rt.enter();
+        SimAir::new(SimConfig::default())
+    };
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let opts = Options { beacon: true, lan: false };
+    let a = Arc::new(Mobile::start(da.path(), opts).unwrap());
+    let b = Arc::new(Mobile::start(db.path(), opts).unwrap());
+    let _da = driver(a.clone(), &air, &rt, 0.0);
+    let _db = driver(b.clone(), &air, &rt, 10.0);
+    wait_for("a Bluetooth link", || a.links().contains(" ble") && b.links().contains(" ble"));
+
+    // A JPEG of ~150 KB: several pieces over Bluetooth.
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43];
+    jpeg.extend(std::iter::repeat_n(7u8, 65));
+    jpeg.extend([0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
+    jpeg.extend((0..150_000u32).map(|i| (i % 251) as u8 & 0x7f));
+    jpeg.extend([0xFF, 0xD9]);
+    let id = a.post("Flood level at the bridge", None, false, &[jpeg.clone()]).unwrap();
+    wait_for("the post", || b.feed_json(10).unwrap().contains(&id));
+    wait_for("the photo", || b.photo(&id, 0).unwrap().is_some());
+    assert_eq!(b.photo(&id, 0).unwrap().unwrap(), jpeg);
+
+    // B replies anonymously: it reaches A by the private route, signed by
+    // B's key for this thread only. With no third phone to pass it on to, A
+    // holds it until the stem embargo ends (20-50 s) and then publishes it.
+    let reply = b.post("Higher than 2011", Some(&id), true, &[]).unwrap();
+    let anon = b.anonymous_in_thread(&id).unwrap();
+    wait_up_to(Duration::from_secs(70), "the anonymous reply", || a.thread(&id).unwrap().contains(&reply));
+    let t = a.thread(&id).unwrap();
+    assert!(t.contains(&format!("\"author\":\"{anon}\"")), "{t}");
+    assert!(!t.contains(&b.ids().0), "B's identity shows: {t}");
 }

@@ -539,3 +539,95 @@ pub extern "system" fn Java_org_socialmesh_android_Native_setPassphrase(
         throw(&mut env, format!("{e:#}"));
     }
 }
+
+// ---- posts: replies, anonymous, photos, filters ---------------------------------
+
+/// Post, or reply to `parent` (null for a new thread). `photos` packed like
+/// `publishSite`'s files (names ignored). Returns the post's ID; throws.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_post(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    text: JString,
+    parent: JString,
+    anonymous: jboolean,
+    photos: JByteArray,
+) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(text) = jstr(&mut env, &text) else { return std::ptr::null_mut() };
+    let parent = if parent.is_null() { None } else { jstr(&mut env, &parent) };
+    let photos = if photos.is_null() {
+        Some(Vec::new())
+    } else {
+        env.convert_byte_array(&photos).ok().and_then(|b| unpack_files(&b))
+    };
+    let Some(photos) = photos else {
+        throw(&mut env, "bad photo list");
+        return std::ptr::null_mut();
+    };
+    let photos: Vec<Vec<u8>> = photos.into_iter().map(|(_, d)| d).collect();
+    let r = m.post(&text, parent.as_deref(), anonymous != JNI_FALSE, &photos);
+    string_or_throw(&mut env, r)
+}
+
+/// A post and its replies, as JSON (see `Mobile::thread`).
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_thread(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(id) = jstr(&mut env, &id) else { return std::ptr::null_mut() };
+    let r = m.thread(&id);
+    string_or_throw(&mut env, r)
+}
+
+/// A post's photo, or null if it hasn't arrived yet (it's then queued).
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_photo(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    id: JString,
+    index: jint,
+) -> jbyteArray {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(id) = jstr(&mut env, &id) else { return std::ptr::null_mut() };
+    match m.photo(&id, index.max(0) as usize) {
+        Ok(Some(b)) => env.byte_array_from_slice(&b).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Mute or unmute an author (full ID hex, from the feed's `author_id`).
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_mute(mut env: JNIEnv, _: JClass, handle: jlong, author: JString, on: jboolean) {
+    let Some(m) = mobile(handle) else { return };
+    let Some(author) = jstr(&mut env, &author) else { return };
+    if let Err(e) = m.mute(&author, on != JNI_FALSE) {
+        throw(&mut env, format!("{e:#}"));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_setHideOwnerless(mut env: JNIEnv, _: JClass, handle: jlong, on: jboolean) {
+    let Some(m) = mobile(handle) else { return };
+    if let Err(e) = m.set_hide_ownerless(on != JNI_FALSE) {
+        throw(&mut env, format!("{e:#}"));
+    }
+}
+
+/// `{"hide_ownerless","muted":[…]}`.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_filtersJson(mut env: JNIEnv, _: JClass, handle: jlong) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let s = m.filters_json();
+    string(&mut env, &s)
+}
+
+/// The short ID this person's anonymous replies in `id`'s thread show.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_anonymousInThread(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(id) = jstr(&mut env, &id) else { return std::ptr::null_mut() };
+    let r = m.anonymous_in_thread(&id);
+    string_or_throw(&mut env, r)
+}

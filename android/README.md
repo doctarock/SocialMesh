@@ -68,6 +68,25 @@ The emulator has no Bluetooth radio; use real phones.
 - Phones on the same Wi-Fi also link over the LAN; the log names each
   medium.
 
+## Posts, replies and photos
+
+- **Post** with up to four photos. Photos are scaled to 1600 pixels and
+  re-encoded before sending, which drops what the camera recorded in the
+  file (location, device, time); the library strips JPEG/PNG metadata again.
+- Tap a post to open its **thread**; tap any post in it to reply to that
+  one.
+- **Anonymous**: a new post has no name at all and can't be withdrawn. A
+  reply is signed by your key for that thread only: the same "Anonymous"
+  name for all your replies in one thread, a different one in every other,
+  and nothing links it to you. Both travel to another phone first and are
+  published from there, so they can take up to a minute to appear when
+  only two phones are around.
+- **Long-press** a post to copy it or mute its author. Muting is only on
+  this phone: their posts still pass through it to others. ⋮ → **Muted
+  people…** unmutes; ⋮ → **Hide posts with no name** hides ownerless posts.
+- Photos up to 16 MB arrive by themselves; a post shows "on its way" until
+  they do.
+
 ## Posts by sound
 
 On one phone tap **Play**; on another, nearby, tap **Listen** (it asks for
