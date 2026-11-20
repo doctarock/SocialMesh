@@ -100,6 +100,26 @@ link) only while linked. Signal strength and direction finding can locate
 any transmitting radio; this is a property of radio, not something the
 protocol can hide.
 
+### Wi-Fi Direct presence
+
+Wi-Fi Direct adverts are like the Bluetooth ones: a fixed service type and a
+random token, replaced with the link key, and no identity. Two things differ:
+
+- **The phone's Wi-Fi Direct name is visible.** While Wi-Fi Direct looks for
+  phones, Android answers scans with the name set under Settings → Wi-Fi →
+  Wi-Fi Direct (often the phone model, sometimes the owner's name). The app
+  can't change it. Rename it to something generic, or turn Wi-Fi Direct off
+  (⋮ → Wi-Fi Direct) and rely on Bluetooth. Android randomises the radio
+  address.
+- **The group passphrase is in the advert.** Anyone nearby can join the
+  group. That gets them what the LAN gets them: a node to connect to, behind
+  the same encryption as every other link. The node listens only on the
+  group's own address.
+
+Up to Android 12, Android counts Wi-Fi Direct as location access, so the app
+asks for location permission (it never reads a location) and, while Wi-Fi
+Direct is on, runs its background service as a location-type service.
+
 ### Presence on a local network
 
 LAN beacons do not contain an identity. They do reveal that *a* SocialMesh node

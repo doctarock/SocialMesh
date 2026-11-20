@@ -68,6 +68,22 @@ The emulator has no Bluetooth radio; use real phones.
 - Phones on the same Wi-Fi also link over the LAN; the log names each
   medium.
 
+## Wi-Fi Direct
+
+Phones nearby also link over Wi-Fi Direct, with no router: much faster than
+Bluetooth, for photos and sites. Wi-Fi has to be on, but needn't be
+connected to anything.
+
+- It's on unless you turn it off (⋮ → **Wi-Fi Direct**). Android 13+ asks
+  for "nearby devices"; Android 10–12 call it location (and want Location
+  turned on in quick settings to look for phones). The app never reads your
+  location.
+- One phone forms a group and the others join it by themselves, with no
+  prompt: the log shows `Formed a Wi-Fi Direct group` or `Joined a Wi-Fi
+  Direct group`, then `Connected … over wifi`.
+- Anyone scanning nearby sees this phone's Wi-Fi Direct name (Settings →
+  Wi-Fi → Wi-Fi Direct). Make it something that doesn't name you.
+
 ## Posts, replies and photos
 
 - **Post** with up to four photos. Photos are scaled to 1600 pixels and

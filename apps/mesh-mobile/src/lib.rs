@@ -29,10 +29,12 @@ mod posts;
 mod site;
 mod site_publish;
 mod sound;
+mod wifi;
 
 pub use posts::MAX_PHOTOS;
 pub use site::ViewFile;
 pub use site_publish::SiteTarget;
+pub use wifi::WIFI_PORT;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -55,6 +57,7 @@ pub struct Mobile {
     /// The home's keys (encrypted under a passphrase, or not).
     vault: Mutex<Vault>,
     ears: Mutex<sound::Ears>,
+    wifi: wifi::Wifi,
     rt: tokio::runtime::Runtime,
 }
 
@@ -100,6 +103,10 @@ impl Mobile {
         let node = Node::new(Keypair::generate(), store, Arc::new(TcpTransport), config);
         node.add_transport(Arc::new(BleTransport(radio.clone())), Some("radio".into()));
         node.add_discovery(Arc::new(BleDiscovery(radio)));
+        // Wi-Fi Direct: listens only once the app reports a group (see wifi.rs).
+        let (wifi, wifi_transport, wifi_discovery) = wifi::Wifi::new();
+        node.add_transport(Arc::new(wifi_transport), Some("group".into()));
+        node.add_discovery(Arc::new(wifi_discovery));
         if opts.lan {
             node.add_discovery(Arc::new(LanDiscovery::default()));
         }
@@ -115,6 +122,7 @@ impl Mobile {
             home: home.to_path_buf(),
             vault: Mutex::new(vault),
             ears: Mutex::new(sound::Ears::default()),
+            wifi,
             rt,
         })
     }
@@ -205,6 +213,7 @@ fn describe(ev: &NodeEvent) -> Option<String> {
             None => format!("New post {}", object.id().short()),
         },
         NodeEvent::AttachmentComplete { manifest } => format!("Downloaded file {}", manifest.short()),
+        NodeEvent::Discovered { medium: mesh_discovery::Medium::WifiDirect, .. } => "Found a node via Wi-Fi Direct".into(),
         NodeEvent::Discovered { medium, .. } => format!("Found a node via {medium}"),
         NodeEvent::LinkKeyRotated { id } => format!("New link key {}", id.short()),
         NodeEvent::Listening(a) => format!("Listening on {a}"),

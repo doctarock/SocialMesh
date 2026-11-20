@@ -631,3 +631,38 @@ pub extern "system" fn Java_org_socialmesh_android_Native_anonymousInThread(mut 
     let r = m.anonymous_in_thread(&id);
     string_or_throw(&mut env, r)
 }
+
+// ---- Wi-Fi Direct --------------------------------------------------------------
+
+/// The phone is in a Wi-Fi Direct group with address `local`: accept links
+/// there. Returns the address bound.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_wifiListen(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    local: JString,
+) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(local) = jstr(&mut env, &local) else { return std::ptr::null_mut() };
+    let r = m.wifi_listen(&local);
+    string_or_throw(&mut env, r)
+}
+
+/// The group is gone.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_wifiStop(_: JNIEnv, _: JClass, handle: jlong) {
+    if let Some(m) = mobile(handle) {
+        m.wifi_stop();
+    }
+}
+
+/// The group owner is at `addr`: link to it.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_wifiPeer(mut env: JNIEnv, _: JClass, handle: jlong, addr: JString) {
+    let Some(m) = mobile(handle) else { return };
+    let Some(addr) = jstr(&mut env, &addr) else { return };
+    if let Err(e) = m.wifi_peer(&addr) {
+        throw(&mut env, format!("{e:#}"));
+    }
+}

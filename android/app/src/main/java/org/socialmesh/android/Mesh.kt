@@ -28,6 +28,8 @@ object Mesh {
     private val lock = ReentrantReadWriteLock()
     @Volatile private var handle = 0L
     private var driver: BleDriver? = null
+    private var wifi: WifiDirect? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var multicast: WifiManager.MulticastLock? = null
     private var watcher: Thread? = null
     @Volatile private var watching = false
@@ -76,6 +78,7 @@ object Mesh {
         watcher = Thread(::watch, "mesh-events").also { it.start() }
         Modem.attach(app)
         Radios.start(app, ::radiosChanged)
+        if (WifiDirect.wanted(app)) startWifiDirect(app)
         say("Started")
         say(radioLine())
         Modem.evaluate()
@@ -87,6 +90,8 @@ object Mesh {
         val h = handle
         if (h == 0L) return
         watching = false
+        wifi?.let { w -> main.post { w.stop() } }
+        wifi = null
         Radios.stop()
         Modem.shutdown()
         driver?.stop()
@@ -121,6 +126,44 @@ object Mesh {
         driver?.let { d -> Thread({ if (Radios.bluetooth) d.radioOn() else d.radioOff() }, "mesh-radio").start() }
         say(radioLine())
         Modem.radiosChanged()
+    }
+
+    // ---- Wi-Fi Direct ----------------------------------------------------------------
+
+    val wifiDirect: Boolean get() = wifi != null
+
+    /** Turn Wi-Fi Direct on or off, remembered for next time. */
+    @Synchronized
+    fun setWifiDirect(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        WifiDirect.setWanted(app, on)
+        if (!running) return
+        if (on && wifi == null) {
+            startWifiDirect(app)
+        } else if (!on) {
+            wifi?.let { w -> main.post { w.stop() } }
+            wifi = null
+        }
+    }
+
+    private fun startWifiDirect(app: Context) {
+        if (!WifiDirect.allowed(app)) {
+            say("Wi-Fi Direct needs permission to find nearby devices")
+            return
+        }
+        val w = WifiDirect(app, ::say)
+        wifi = w
+        main.post { w.start() }
+    }
+
+    fun wifiListen(address: String): String? = call { Native.wifiListen(it, address) }
+
+    fun wifiStop() {
+        call { Native.wifiStop(it) }
+    }
+
+    fun wifiPeer(address: String) {
+        call { Native.wifiPeer(it, address) }
     }
 
     fun publish(text: String): String? = call { Native.publish(it, text) }
@@ -238,6 +281,8 @@ object Mesh {
     private fun watch() {
         while (watching) {
             val line = call { Native.nextEvent(it, 500) } ?: continue
+            // A new link key: Wi-Fi Direct changes its advert and group with it, as Bluetooth does.
+            if (line.startsWith("New link key")) wifi?.let { w -> main.post { w.rotate() } }
             say(line)
         }
     }

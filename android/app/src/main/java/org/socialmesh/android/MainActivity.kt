@@ -282,7 +282,8 @@ class MainActivity : Activity() {
         } else {
             p += Manifest.permission.ACCESS_FINE_LOCATION
         }
-        return p
+        if (WifiDirect.wanted(this)) p += WifiDirect.permissions()
+        return p.distinct()
     }
 
     private fun requestPermissionsThenStart() {
@@ -313,7 +314,13 @@ class MainActivity : Activity() {
         }
         if (requestCode != REQ_PERMISSIONS) return
         // Without Bluetooth the node still runs: Wi-Fi, hosts and sound work without it.
-        if (Mesh.running) Radios.update() else startNode()
+        if (Mesh.running) {
+            Radios.update()
+            // Granted just now: start Wi-Fi Direct if it was waiting for that.
+            if (WifiDirect.wanted(this) && !Mesh.wifiDirect && WifiDirect.allowed(this)) Mesh.setWifiDirect(this, true)
+        } else {
+            startNode()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -432,6 +439,7 @@ class MainActivity : Activity() {
             isEnabled = Mesh.running
         }
         menu.findItem(MENU_MUTED)?.isEnabled = Mesh.running
+        menu.findItem(MENU_WIFI_DIRECT)?.isChecked = WifiDirect.wanted(this)
         return true
     }
 
@@ -443,6 +451,7 @@ class MainActivity : Activity() {
                 refreshFeed()
             }
             MENU_MUTED -> PostViews.mutedList(this) { refreshFeed() }
+            MENU_WIFI_DIRECT -> setWifiDirect(!item.isChecked)
             else -> return super.onOptionsItemSelected(item)
         }
         return true
@@ -509,6 +518,17 @@ class MainActivity : Activity() {
         modem.text = if (Modem.on) "Modem: on" else "Modem: off"
     }
 
+    /** Wi-Fi Direct on or off; turning it on asks for its permission if needed. */
+    private fun setWifiDirect(on: Boolean) {
+        if (on && !WifiDirect.allowed(this)) {
+            WifiDirect.setWanted(this, true)
+            requestPermissions(WifiDirect.permissions().toTypedArray(), REQ_PERMISSIONS)
+            return
+        }
+        Mesh.setWifiDirect(this, on)
+        if (!on) say("Wi-Fi Direct off. Phones nearby still link by Bluetooth.")
+    }
+
     private fun refreshFeed() {
         feed.removeAllViews()
         val json = Mesh.feedJson(50)
@@ -536,6 +556,7 @@ class MainActivity : Activity() {
         private const val MENU_PASSPHRASE = 1
         private const val MENU_HIDE_NAMELESS = 2
         private const val MENU_MUTED = 3
+        private const val MENU_WIFI_DIRECT = 4
         private const val PLAY = "Play"
         private const val LISTEN = "Listen"
     }

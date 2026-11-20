@@ -92,7 +92,12 @@ class MeshService : Service() {
      * open.
      */
     private fun goForeground(text: String) {
-        val base = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        var base = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        // Up to Android 12, Wi-Fi Direct works only while the app may use location, which with
+        // the screen off means a location-type service. (From 13 it has its own permission.)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && WifiDirect.wanted(this) && WifiDirect.allowed(this)) {
+            base = base or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
         if (Modem.on && Modem.micAllowed(this) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 startForeground(NOTIFICATION_ID, notification(text), base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)

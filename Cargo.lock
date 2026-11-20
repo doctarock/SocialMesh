@@ -716,6 +716,7 @@ dependencies = [
  "mesh-object",
  "mesh-site",
  "mesh-store",
+ "mesh-transport",
  "mesh-transport-audio",
  "mesh-transport-ble",
  "mesh-transport-file",

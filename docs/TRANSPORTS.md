@@ -21,7 +21,7 @@ So a new medium adds **reach** without adding **trust**.
 | Internet / URL | `mesh1:` invitation | TCP | high | all | **done** |
 | LAN / Wi-Fi (same network) | UDP broadcast beacon | TCP | high | all | **done** |
 | Offline file (USB, SD, email) | — | bundle import/export | any | all | **done** |
-| Wi-Fi without a router | Wi-Fi Aware / Direct | TCP over P2P link | high | Android (Aware/Direct), Windows (Direct) | planned |
+| Wi-Fi without a router | Wi-Fi Direct service discovery | TCP over the group | high | Android (Direct); Aware, Windows next | **Android done**, awaiting two-phone testing |
 | Bluetooth LE | BLE advertisement w/ service UUID | L2CAP CoC stream / GATT pipe | ~10–100 KB/s | Android, iOS, desktop | **core done**; Android driver written, awaiting phone testing; iOS / Windows next |
 | NFC | NDEF tag/tap carrying `mesh1:` | — (hands off to BLE/Wi-Fi) | tiny | Android, iOS (read) | planned |
 | QR code | camera scan of `mesh1:` | — | tiny | all with camera | planned |
@@ -137,6 +137,16 @@ Fine for text posts and small images; large media wants Wi-Fi.
 Peers find each other and form a direct high-bandwidth link with no access
 point. Once the link is up it is plain IP, so the existing TCP transport runs
 over it unchanged.
+
+Android has Wi-Fi Direct (`WifiDirect.kt`; wire details in SPEC.md §9.5).
+Phones advertise a random token by Wi-Fi Direct service discovery; the one
+with the smallest token forms a group with a random name and passphrase,
+puts them in its advert, and the others join with no prompt on either
+phone. The node (`apps/mesh-mobile/src/wifi.rs`) listens only on the
+group's address while the group exists, and links over it are named `wifi`,
+separate from LAN links. Wi-Fi Direct is in nearly every Android phone;
+Wi-Fi Aware (no visible device name, no group owner) is better but rarer,
+and is the next step where both phones have it.
 
 **NFC.** Too short-range and slow for sync, which makes it ideal for
 *introductions*. A tap exchanges a `mesh1:` invitation (identity pinned). The

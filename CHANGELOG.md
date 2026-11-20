@@ -12,6 +12,12 @@
   private route), **photos** (up to four per post, scaled and stripped of
   metadata), and **filters**: mute an author (long-press), hide posts with
   no name.
+- Android: **Wi-Fi Direct** (SPEC.md §9.5). Phones nearby link over Wi-Fi
+  with no router and no prompts: one forms a group with a random name and
+  passphrase and the others join it. Adverts carry only a random token,
+  replaced with the link key; the node listens only on the group's address.
+  On unless turned off (⋮ → Wi-Fi Direct). Android shows the phone's Wi-Fi
+  Direct name to scanners nearby; see THREAT-MODEL.md.
 
 ## 0.3.0 (2026-11-18)
 

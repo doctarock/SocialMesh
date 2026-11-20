@@ -136,4 +136,13 @@ object Native {
 
     /** The short ID this person's anonymous replies in [id]'s thread show. */
     @JvmStatic external fun anonymousInThread(handle: Long, id: String): String?
+
+    /** In a Wi-Fi Direct group with address [local]: accept links there. Returns the address bound; throws. */
+    @JvmStatic external fun wifiListen(handle: Long, local: String): String?
+
+    /** The Wi-Fi Direct group is gone: stop listening. */
+    @JvmStatic external fun wifiStop(handle: Long)
+
+    /** The group owner is at [address]: link to it (repeat every minute or so while in the group). */
+    @JvmStatic external fun wifiPeer(handle: Long, address: String)
 }

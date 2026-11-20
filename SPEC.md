@@ -532,6 +532,39 @@ Whenever the node replaces its link key (§5.0) the radio MUST switch to a
 new random address and the advert MUST get a new token, so an observer
 can't link the old key to the new one by address.
 
+### 9.5 Wi-Fi Direct
+
+Phones nearby also link over Wi-Fi Direct, with no access point. Once a
+group exists the link is TCP over the group's IP network, written
+`wifi:<ip>:<port>`, port 7844; the secure channel (§5.0) runs over it as
+on any medium.
+
+Nodes advertise by Wi-Fi Direct service discovery (DNS-SD), service type
+`_socialmesh._tcp`, with the advert in the instance name (a query for the
+service type returns it with no second query for a TXT record):
+
+```
+sm1_<token>                      not owning a group
+sm1_<token>_<name>_<passphrase>  owning one
+```
+
+- `sm1`: version 1; receivers MUST ignore other prefixes;
+- `token`: 12 random letters and digits, replaced with the link key (§9.4);
+- `name`, `passphrase`: the group's network name (`DIRECT-xy-…`, no `_`)
+  and passphrase (letters and digits), both random per group.
+
+The passphrase is public by design: it lets nodes join without a prompt;
+links are protected by the secure channel, not by Wi-Fi. The record MUST
+NOT contain anything that identifies the node or its user.
+
+A node not in a group joins a group it hears advertised. When two nodes
+hear each other and neither owns a group, the one with the smaller token
+(compared as strings) forms one. Two group owners hearing each other: the
+one with the larger token gives its group up and joins the other, if no
+one has joined it yet. The owner listens on its group address only (never
+on other networks because of Wi-Fi Direct); members dial it. A node
+closes its group whenever its link key changes.
+
 ## 10. Sites
 
 A site is a set of files (HTML, CSS, images, media) published as one object
