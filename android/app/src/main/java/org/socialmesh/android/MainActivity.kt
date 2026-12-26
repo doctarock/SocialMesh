@@ -90,7 +90,11 @@ class MainActivity : Activity() {
             text = "Hosts"
             setOnClickListener { startActivity(Intent(this@MainActivity, HostsActivity::class.java)) }
         }
-        column.addView(Ui.row(this, sites, hosts))
+        val communities = Button(this).apply {
+            text = "Communities"
+            setOnClickListener { startActivity(Intent(this@MainActivity, CommunitiesActivity::class.java)) }
+        }
+        column.addView(Ui.row(this, communities, sites, hosts))
 
         // Sound: one post now, listening while this screen shows, or the modem.
         column.addView(Ui.heading(this, "Sound"))
@@ -429,6 +433,7 @@ class MainActivity : Activity() {
         menu.add(0, MENU_PASSPHRASE, 0, "Passphrase…")
         menu.add(0, MENU_HIDE_NAMELESS, 1, "Hide posts with no name").isCheckable = true
         menu.add(0, MENU_MUTED, 2, "Muted people…")
+        menu.add(0, MENU_OUTSIDE, 3, "Replies outside SocialMesh…")
         return true
     }
 
@@ -439,6 +444,7 @@ class MainActivity : Activity() {
             isEnabled = Mesh.running
         }
         menu.findItem(MENU_MUTED)?.isEnabled = Mesh.running
+        menu.findItem(MENU_OUTSIDE)?.isEnabled = Mesh.running
         menu.findItem(MENU_WIFI_DIRECT)?.isChecked = WifiDirect.wanted(this)
         return true
     }
@@ -451,6 +457,7 @@ class MainActivity : Activity() {
                 refreshFeed()
             }
             MENU_MUTED -> PostViews.mutedList(this) { refreshFeed() }
+            MENU_OUTSIDE -> Outside.settings(this)
             MENU_WIFI_DIRECT -> setWifiDirect(!item.isChecked)
             else -> return super.onOptionsItemSelected(item)
         }
@@ -463,7 +470,7 @@ class MainActivity : Activity() {
         log.text = (line + "\n" + log.text).take(4000)
         when {
             line == "Started" || line == "Stopped" || line.startsWith("Could not start") -> showState()
-            line.startsWith("New post") || line.startsWith("New reply") || line.startsWith("Downloaded") -> refreshFeed()
+            line.startsWith("New post") || line.startsWith("New reply") || line.startsWith("New removal") || line.startsWith("Downloaded") -> refreshFeed()
             line.startsWith("New link key") -> showState()
             line.startsWith("Connected") || line.startsWith("Disconnected") -> showLinks()
             line.startsWith("Bluetooth ") || line.startsWith("Sound modem") || line.startsWith("Media volume") -> {
@@ -557,6 +564,7 @@ class MainActivity : Activity() {
         private const val MENU_HIDE_NAMELESS = 2
         private const val MENU_MUTED = 3
         private const val MENU_WIFI_DIRECT = 4
+        private const val MENU_OUTSIDE = 5
         private const val PLAY = "Play"
         private const val LISTEN = "Listen"
     }

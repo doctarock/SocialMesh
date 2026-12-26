@@ -267,6 +267,29 @@ saw and agreed to.
   link to an outside website that you then click.
 - **Local storage** is per app and per device, never sent anywhere.
 
+### Communities and bridges (SPEC.md §13)
+
+- **A bridge can lie.** It can invent, change or leave out copies; nothing
+  proves what the original said. Clients mark copies and name the bridge. Only
+  the bridge a community names can put copies in it, but anyone can start a
+  community that claims to be copied from somewhere.
+- **Replies that go out are public for good**, tied to the person's SocialMesh
+  identity, and shown under an account whose key the bridge holds: its operator
+  can post as that account there, not on the mesh. Nothing goes out until the
+  person has agreed, and each reply says where it's going.
+- **Anonymous posts stay in** because clients never make permits for them. A
+  bridge can't check that: a thread-scoped key looks like any other.
+- **A permit is public.** Everyone on the mesh can see who sends posts out.
+- **Removal is a request.** Phones that are offline, or run something else,
+  keep their copies.
+- **Following a community isn't announced.** The bridge and the fediverse
+  can't tell who reads its copies. Opening an original in a browser does tell
+  that site, so clients ask first.
+- **Running a bridge** makes its operator reachable and answerable: it has a
+  domain, and it fetches addresses strangers give it (HTTPS to public addresses
+  only, with small limits). `bridge.db` holds the accounts' keys unencrypted,
+  even if the home has a passphrase.
+
 ## Known gaps to close before public use
 
 1. ~~Passphrase-protected keys at rest~~: done (SPEC.md §12.1). Still

@@ -265,18 +265,20 @@ impl Vault {
     }
 
     /// The secret files of this home: the three well-known ones that exist,
-    /// and every `sites/*.key`.
+    /// and every `sites/*.key` and `community-keys/*.key`.
     pub fn secret_files(&self) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = ["identity.key", "anonymous.key", "link.key"]
             .iter()
             .map(|f| self.home.join(f))
             .filter(|p| p.exists())
             .collect();
-        if let Ok(dir) = fs::read_dir(self.home.join("sites")) {
-            let mut sites: Vec<PathBuf> =
-                dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "key")).collect();
-            sites.sort();
-            out.extend(sites);
+        for folder in ["sites", "community-keys"] {
+            if let Ok(dir) = fs::read_dir(self.home.join(folder)) {
+                let mut keys: Vec<PathBuf> =
+                    dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "key")).collect();
+                keys.sort();
+                out.extend(keys);
+            }
         }
         out
     }
@@ -327,6 +329,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path(), None).unwrap();
         fs::create_dir_all(dir.path().join("sites")).unwrap();
+        fs::create_dir_all(dir.path().join("community-keys")).unwrap();
         (dir, v)
     }
 
@@ -338,6 +341,7 @@ mod tests {
         let site = [2u8; 32];
         plain.write(&h.join("identity.key"), &id).unwrap();
         plain.write(&h.join("sites/pamphlet.key"), &site).unwrap();
+        plain.write(&h.join("community-keys/water.key"), &site).unwrap();
         // Plain files are the old format: 64 hex digits.
         assert_eq!(fs::read_to_string(h.join("identity.key")).unwrap(), hex::encode(id));
 
@@ -352,6 +356,8 @@ mod tests {
         let v = Vault::open(h, Some("correct horse")).unwrap();
         assert_eq!(v.read(&h.join("identity.key")).unwrap(), id);
         assert_eq!(v.read(&h.join("sites/pamphlet.key")).unwrap(), site);
+        assert_eq!(v.read(&h.join("community-keys/water.key")).unwrap(), site);
+        assert!(fs::read_to_string(h.join("community-keys/water.key")).unwrap().starts_with("locked1:"));
         // New secrets are written locked too.
         let anon = v.read_or_create(&h.join("anonymous.key")).unwrap();
         assert!(fs::read_to_string(h.join("anonymous.key")).unwrap().starts_with(LOCKED_PREFIX));

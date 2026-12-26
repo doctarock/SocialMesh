@@ -171,8 +171,25 @@ object Mesh {
     fun feedJson(limit: Int): String? = call { Native.feedJson(it, limit) }
 
     /** Post or reply; null if the node isn't running. Throws with the reason it was refused. */
-    fun post(text: String, parent: String?, anonymous: Boolean, photos: ByteArray?): String? =
-        call { Native.post(it, text, parent, anonymous, photos) }
+    fun post(text: String, parent: String?, anonymous: Boolean, photos: ByteArray?, outside: Boolean = false): String? =
+        call { Native.post(it, text, parent, anonymous, photos, outside) }
+
+    fun communitiesJson(): String? = call { Native.communitiesJson(it) }
+
+    fun communityThreads(address: String, limit: Int, all: Boolean): String? = call { Native.communityThreads(it, address, limit, all) }
+
+    fun followCommunity(address: String, on: Boolean) = call { Native.followCommunity(it, address, on) }
+
+    fun newCommunity(name: String, about: String): String? = call { Native.newCommunity(it, name, about) }
+
+    fun startThread(address: String, title: String, text: String, anonymous: Boolean, photos: ByteArray?, outside: Boolean): String? =
+        call { Native.startThread(it, address, title, text, anonymous, photos, outside) }
+
+    fun withdraw(id: String) = call { Native.withdraw(it, id) }
+
+    fun outsideJson(): String? = call { Native.outsideJson(it) }
+
+    fun setOutside(agreed: Boolean, byDefault: Boolean, name: String) = call { Native.setOutside(it, agreed, byDefault, name) }
 
     fun thread(id: String): String? = call { Native.thread(it, id) }
 

@@ -24,6 +24,7 @@ mesh-transport-file.workspace = true
 mesh-transport-audio.workspace = true
 mesh-datagram.workspace = true
 mesh-site.workspace = true
+mesh-forum.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
 hex.workspace = true

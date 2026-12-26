@@ -84,6 +84,19 @@ connected to anything.
 - Anyone scanning nearby sees this phone's Wi-Fi Direct name (Settings →
   Wi-Fi → Wi-Fi Direct). Make it something that doesn't name you.
 
+## Communities
+
+- **Communities** lists those this phone holds. Follow one and its threads
+  show with the posts on the main screen.
+- A community's owner can suggest threads to hide. A button under the threads
+  shows them anyway.
+- Some are copied from forums on the Internet by a bridge, and say so. A
+  reply with your name can also go back there: the box under the reply says
+  where, and the first time asks whether you agree. **⋮ → Replies outside
+  SocialMesh…** changes that later. Anonymous replies always stay here.
+- Hold a copied post to open the original in a browser (it asks first), or
+  one of yours that went out to take it back.
+
 ## Posts, replies and photos
 
 - **Post** with up to four photos. Photos are scaled to 1600 pixels and

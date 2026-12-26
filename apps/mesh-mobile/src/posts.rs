@@ -10,6 +10,8 @@
 use crate::{push_json_str, Mobile};
 use anyhow::{bail, Context, Result};
 use mesh_crypto::{Digest, Keypair};
+use mesh_forum::Item;
+use mesh_object::forum::{valid_url, Body, Mirror, Thread};
 use mesh_object::strip::{strip_metadata, Strip};
 use mesh_object::{create, Attachment, Author, Content, VerifiedObject};
 use mesh_store::{AttachmentState, BlobSource, Store, WantedAttachment};
@@ -27,12 +29,16 @@ const MAX_DEPTH: usize = 32;
 /// `mute <author id hex>` per line, and `hide-ownerless`.
 #[derive(Default)]
 pub(crate) struct Filters {
+    /// Author IDs, and profile addresses of people copied from elsewhere.
     muted: HashSet<String>,
     hide_ownerless: bool,
 }
 
 impl Filters {
     fn hides(&self, o: &VerifiedObject) -> bool {
+        if Mirror::of(o.object()).is_some_and(|m| self.muted.contains(&m.author)) {
+            return true;
+        }
         match &o.object().author {
             None => self.hide_ownerless,
             Some(a) => self.muted.contains(&a.id().to_hex()),
@@ -48,17 +54,6 @@ fn media_type_of(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// Following parents up to the post that started the thread.
-fn thread_root(store: &Store, mut id: Digest) -> Result<Digest> {
-    for _ in 0..256 {
-        match store.get(&id)?.and_then(|o| o.object().parent) {
-            Some(p) => id = p,
-            None => break,
-        }
-    }
-    Ok(id)
 }
 
 fn parse_id(store: &Store, id: &str) -> Result<Digest> {
@@ -115,13 +110,17 @@ impl Mobile {
 
     /// Mute (or unmute) an author, by the full ID hex the feed gives.
     pub fn mute(&self, author: &str, on: bool) -> Result<()> {
-        let author = Digest::from_hex(author).map_err(|_| anyhow::anyhow!("not an author ID"))?.to_hex();
-        let author = author.as_str();
+        let author = match Digest::from_hex(author) {
+            Ok(id) => id.to_hex(),
+            // Someone copied from elsewhere goes by their address there.
+            Err(_) if valid_url(author) => author.to_string(),
+            Err(_) => bail!("not an author ID"),
+        };
         let mut f = self.filters();
         if on {
-            f.muted.insert(author.to_ascii_lowercase());
+            f.muted.insert(author);
         } else {
-            f.muted.remove(&author.to_ascii_lowercase());
+            f.muted.remove(&author);
         }
         self.save_filters(&f)
     }
@@ -146,7 +145,19 @@ impl Mobile {
     /// refused. `anonymous`: ownerless if top-level, the thread-scoped key
     /// if a reply, sent by the private route. Returns the new post's ID.
     pub fn post(&self, text: &str, parent: Option<&str>, anonymous: bool, photos: &[Vec<u8>]) -> Result<String> {
-        if text.trim().is_empty() && photos.is_empty() {
+        self.post_with(text, parent, anonymous, photos, None).map(|o| o.id().to_hex())
+    }
+
+    /// As [`Mobile::post`]; with `thread`, the start of a thread in that community.
+    pub(crate) fn post_with(
+        &self,
+        text: &str,
+        parent: Option<&str>,
+        anonymous: bool,
+        photos: &[Vec<u8>],
+        thread: Option<(Digest, &str)>,
+    ) -> Result<VerifiedObject> {
+        if thread.is_none() && text.trim().is_empty() && photos.is_empty() {
             bail!("nothing to post");
         }
         if photos.len() > MAX_PHOTOS {
@@ -158,13 +169,16 @@ impl Mobile {
         }
         let (parent, root) = match parent {
             Some(p) => self.node.with_store(|s| -> Result<_> {
-                let id = parse_id(s, p)?;
+                let id = mesh_forum::current(s, &parse_id(s, p)?)?;
                 s.get(&id)?.context("that post isn't here")?;
-                Ok((Some(id), Some(thread_root(s, id)?)))
+                Ok((Some(id), Some(mesh_forum::thread_scope(s, &id)?)))
             })?,
             None => (None, None),
         };
-        let mut content = Content::post(text.trim());
+        let mut content = match thread {
+            Some((community, title)) => Thread { community, title: title.trim().into(), text: text.trim().into() }.content()?,
+            None => Content::post(text.trim()),
+        };
         if let Some(p) = parent {
             content = content.reply_to(p);
         }
@@ -193,31 +207,40 @@ impl Mobile {
             self.node.publish(&obj)?;
             obj
         };
-        Ok(obj.id().to_hex())
+        Ok(obj)
     }
 
     fn config_anonymous_limit(&self) -> u64 {
         mesh_node::Config::default().max_anonymous_attachments
     }
 
-    /// This person's key for anonymous replies in the thread started by `root`.
+    /// This person's key for anonymous replies in a thread, by its scope
+    /// ([`mesh_forum::thread_scope`]).
     fn thread_key(&self, root: &Digest) -> Result<Keypair> {
         Ok(Keypair::derive_thread_key(&crate::site::anonymous_secret(self)?, root))
     }
 
     /// The short ID this person's anonymous replies in `id`'s thread show.
     pub fn anonymous_in_thread(&self, id: &str) -> Result<String> {
-        let root = self.node.with_store(|s| thread_root(s, parse_id(s, id)?))?;
+        let root = self.node.with_store(|s| mesh_forum::thread_scope(s, &parse_id(s, id)?))?;
         Ok(self.thread_key(&root)?.public().id().short())
     }
 
-    /// Newest top-level posts, without the muted, as a JSON array of posts
+    /// Newest top-level posts, and threads in communities followed here,
+    /// without the muted, as a JSON array of posts
     /// (see [`Mobile::push_entry`]).
     pub fn feed(&self, limit: usize) -> Result<String> {
         let f = self.filters();
-        let me = self.me.public().id();
         self.node.with_store(|s| -> Result<String> {
-            let roots = s.roots(limit + f.muted.len().min(200) + 50)?;
+            let roots = mesh_forum::feed(s, &mesh_forum::followed(&self.home), limit + f.muted.len().min(200) + 50)?;
+            self.push_list(&f, s, &roots, limit)
+        })
+    }
+
+    /// `roots` as a JSON array of posts, without the muted.
+    pub(crate) fn push_list(&self, f: &Filters, s: &Store, roots: &[VerifiedObject], limit: usize) -> Result<String> {
+        let me = self.me.public().id();
+        {
             let mut out = String::from("[");
             for (n, o) in roots.iter().filter(|o| !f.hides(o)).take(limit).enumerate() {
                 if n > 0 {
@@ -227,7 +250,7 @@ impl Mobile {
             }
             out.push(']');
             Ok(out)
-        })
+        }
     }
 
     /// A post and every reply under it, depth first, as
@@ -237,16 +260,16 @@ impl Mobile {
         let f = self.filters();
         let me = self.me.public().id();
         let (root, top) = self.node.with_store(|s| -> Result<_> {
-            let id = parse_id(s, id)?;
-            Ok((thread_root(s, id)?, s.get(&id)?.context("that post isn't here")?))
+            let id = mesh_forum::current(s, &parse_id(s, id)?)?;
+            Ok((mesh_forum::thread_scope(s, &id)?, s.get(&id)?.context("that post isn't here")?))
         })?;
         let mine_anon = self.thread_key(&root)?.public().id();
         self.node.with_store(|s| -> Result<String> {
             let mut out = String::new();
             let _ = write!(out, "{{\"anonymous_as\":\"{}\",\"posts\":[", mine_anon.short());
-            let mut stack = vec![(top, 0usize)];
+            let mut stack = vec![(Item::Post(Box::new(top)), 0usize)];
             let mut n = 0;
-            while let Some((o, depth)) = stack.pop() {
+            while let Some((item, depth)) = stack.pop() {
                 if n == MAX_THREAD {
                     break;
                 }
@@ -254,16 +277,21 @@ impl Mobile {
                     out.push(',');
                 }
                 n += 1;
-                if f.hides(&o) {
+                let (id, o) = match &item {
+                    Item::Post(o) => (o.id(), Some(o)),
+                    Item::Removed(id) => (*id, None),
+                };
+                let Some(o) = o else {
+                    let _ = write!(out, "{{\"id\":\"{}\",\"depth\":{depth},\"removed\":true}}", id.to_hex());
+                    push_kids(s, &mut stack, &id, depth)?;
+                    continue;
+                };
+                if f.hides(o) {
                     let _ = write!(out, "{{\"id\":\"{}\",\"depth\":{depth},\"muted\":true}}", o.id().to_hex());
                 } else {
-                    push_entry(&mut out, s, &o, &[me, mine_anon], depth)?;
+                    push_entry(&mut out, s, o, &[me, mine_anon], depth)?;
                 }
-                if depth < MAX_DEPTH {
-                    let mut kids = s.children(&o.id())?;
-                    kids.sort_by_key(|k| std::cmp::Reverse(k.object().created_ms)); // oldest popped first
-                    stack.extend(kids.into_iter().map(|k| (k, depth + 1)));
-                }
+                push_kids(s, &mut stack, &id, depth)?;
             }
             out.push_str("]}");
             Ok(out)
@@ -289,14 +317,35 @@ impl Mobile {
     }
 }
 
-/// One post as JSON: `{"id","author","author_id","mine","created_ms","body",
-/// "replies","depth","photos":[{"type","size","have"}]}`. `author` and
-/// `author_id` are null for ownerless posts; `mine` if signed by one of `me`.
+fn push_kids(s: &Store, stack: &mut Vec<(Item, usize)>, id: &Digest, depth: usize) -> Result<()> {
+    if depth < MAX_DEPTH {
+        // Oldest first, so it goes on last.
+        stack.extend(mesh_forum::replies(s, id)?.into_iter().rev().map(|k| (k, depth + 1)));
+    }
+    Ok(())
+}
+
+/// One post as JSON: `{"id","author","author_id","mine","created_ms","title",
+/// "body","replies","depth","community","source","outlet","sent",
+/// "photos":[{"type","size","have"}]}`. `author` and `author_id` are null for
+/// ownerless posts; `mine` if signed by one of `me`. A copy from elsewhere has
+/// its author there (`@sam@piefed.social`) and its `source` address; else
+/// that's null. `outlet`: the server a signed reply to this can go to, or
+/// null. `sent`: its author has sent it out.
 fn push_entry(out: &mut String, s: &Store, o: &VerifiedObject, me: &[Digest], depth: usize) -> Result<()> {
     let obj = o.object();
     let author = obj.author.as_ref().map(|a| a.id());
+    let shown = mesh_forum::shown(o);
     let _ = write!(out, "{{\"id\":\"{}\",", o.id().to_hex());
     match author {
+        Some(_) if shown.copied.is_some() => {
+            let m = Mirror::of(obj).context("checked above")?;
+            out.push_str("\"author\":");
+            push_json_str(out, &mesh_object::forum::handle(&m.author));
+            out.push_str(",\"author_id\":");
+            push_json_str(out, &m.author);
+            out.push(',');
+        }
         Some(a) => {
             let _ = write!(out, "\"author\":\"{}\",\"author_id\":\"{}\",", a.short(), a.to_hex());
         }
@@ -306,10 +355,23 @@ fn push_entry(out: &mut String, s: &Store, o: &VerifiedObject, me: &[Digest], de
     let _ = write!(
         out,
         "\"mine\":{mine},\"created_ms\":{},\"replies\":{},\"depth\":{depth},\"body\":",
-        obj.created_ms,
-        s.count_children(&o.id())?
+        shown.copied.as_ref().map_or(obj.created_ms, |c| c.published),
+        mesh_forum::replies(s, &o.id())?.len()
     );
-    push_json_str(out, &obj.body);
+    push_json_str(out, &shown.text);
+    let mut maybe = |name: &str, v: Option<&str>| {
+        let _ = write!(out, ",\"{name}\":");
+        match v {
+            Some(v) => push_json_str(out, v),
+            None => out.push_str("null"),
+        }
+    };
+    maybe("title", shown.title.as_deref());
+    maybe("source", shown.copied.as_ref().map(|c| c.source.as_str()));
+    maybe("outlet", mesh_forum::reply_outlet(s, &o.id())?.as_ref().map(|t| t.host.as_str()));
+    let place = if shown.title.is_some() { mesh_forum::community_of(s, &o.id())? } else { None };
+    maybe("community", place.as_ref().map(|c| c.community.name.as_str()));
+    let _ = write!(out, ",\"sent\":{}", mesh_forum::permit(s, o)?.is_some());
     out.push_str(",\"photos\":[");
     for (i, a) in obj.attachments.iter().enumerate() {
         if i > 0 {

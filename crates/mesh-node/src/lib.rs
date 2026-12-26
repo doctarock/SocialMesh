@@ -858,7 +858,7 @@ async fn session<R: AsyncRead + Unpin>(
                 {
                     let store = inner.store.lock().unwrap();
                     for id in ids {
-                        if store.has(&id)? {
+                        if store.known(&id)? {
                             // Someone else is offering an object we hold under embargo:
                             // it has been fluffed elsewhere, so it is public now.
                             // Announcing it instantly (without having fetched it) would
@@ -951,7 +951,7 @@ async fn session<R: AsyncRead + Unpin>(
                 let id = obj.id();
                 let (had, embargoed) = {
                     let s = inner.store.lock().unwrap();
-                    (s.has(&id)?, s.is_embargoed(&id)?)
+                    (s.known(&id)?, s.is_embargoed(&id)?)
                 };
                 if had {
                     // A stem that loops back to us ends here.
@@ -1044,8 +1044,10 @@ async fn announcer(inner: Arc<Inner>, mut last_seq: i64) {
         let targets: Vec<(Digest, mpsc::Sender<Message>)> =
             one_link_per_peer(&inner).into_iter().map(|h| (h.peer, h.tx)).collect();
         for (peer, tx) in targets {
-            let ids: Vec<Digest> = entries
-                .iter()
+            // Copies from elsewhere after everything written on the mesh.
+            let own = entries.iter().filter(|e| !e.copied);
+            let ids: Vec<Digest> = own
+                .chain(entries.iter().filter(|e| e.copied))
                 .filter(|e| {
                     Store::is_shareable(&e.origin, e.embargoed, inner.config.relay) && e.origin != Origin::Peer(peer)
                 })
@@ -1435,7 +1437,11 @@ async fn cache_pump(inner: Arc<Inner>) {
         tick.tick().await;
         // Attachments requested in the last hour may still be on a stem route.
         let protect = mesh_object::now_ms().saturating_sub(3_600_000);
-        let _ = inner.store.lock().unwrap().enforce_cache_budget(inner.config.cache_budget, protect);
+        let store = inner.store.lock().unwrap();
+        let _ = store.enforce_cache_budget(inner.config.cache_budget, protect);
+        // Copies from elsewhere get a quarter of that, apart from it, so a busy
+        // community can't fill a small phone.
+        let _ = store.enforce_mirror_budget(inner.config.cache_budget / 4);
     }
 }
 

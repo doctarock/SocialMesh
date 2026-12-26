@@ -13,6 +13,7 @@ use anyhow::{bail, Context, Result};
 use mesh_crypto::vault::{Vault, VaultError};
 use mesh_crypto::Keypair;
 use mesh_discovery::LanDiscovery;
+use mesh_object::forum::{self, Body};
 use mesh_node::{Config, Event as NodeEvent, Node, Running};
 use mesh_store::Store;
 use mesh_transport_ble::{codec, BleDiscovery, BleRadio, BleTransport, Command, Event as BleEvent};
@@ -23,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+mod communities;
 pub mod jni;
 mod hosts;
 mod posts;
@@ -209,6 +211,11 @@ fn describe(ev: &NodeEvent) -> Option<String> {
         NodeEvent::ObjectReceived { object, .. } => match mesh_object::site::SiteManifest::of(object.object()) {
             Some(Ok(m)) => format!("New site \"{}\"", m.title),
             Some(Err(_)) => return None,
+            None if object.object().kind == forum::KIND_COMMUNITY => {
+                format!("New community \"{}\"", forum::Community::of(object.object())?.name)
+            }
+            None if object.object().kind == forum::KIND_REMOVED => "New removal of a copied post".into(),
+            None if matches!(object.object().kind.as_str(), forum::KIND_PERMIT | forum::KIND_HIDDEN) => return None,
             None if object.object().parent.is_some() => format!("New reply {}", object.id().short()),
             None => format!("New post {}", object.id().short()),
         },

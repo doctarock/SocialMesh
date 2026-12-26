@@ -543,7 +543,8 @@ pub extern "system" fn Java_org_socialmesh_android_Native_setPassphrase(
 // ---- posts: replies, anonymous, photos, filters ---------------------------------
 
 /// Post, or reply to `parent` (null for a new thread). `photos` packed like
-/// `publishSite`'s files (names ignored). Returns the post's ID; throws.
+/// `publishSite`'s files (names ignored). `outside`: also send a reply back
+/// where the post it answers came from. Returns the post's ID; throws.
 #[no_mangle]
 pub extern "system" fn Java_org_socialmesh_android_Native_post(
     mut env: JNIEnv,
@@ -553,22 +554,29 @@ pub extern "system" fn Java_org_socialmesh_android_Native_post(
     parent: JString,
     anonymous: jboolean,
     photos: JByteArray,
+    outside: jboolean,
 ) -> jstring {
     let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
     let Some(text) = jstr(&mut env, &text) else { return std::ptr::null_mut() };
     let parent = if parent.is_null() { None } else { jstr(&mut env, &parent) };
-    let photos = if photos.is_null() {
-        Some(Vec::new())
-    } else {
-        env.convert_byte_array(&photos).ok().and_then(|b| unpack_files(&b))
+    let Some(photos) = photo_list(&mut env, &photos) else { return std::ptr::null_mut() };
+    let r = match parent {
+        Some(p) => m.reply(&text, &p, anonymous != JNI_FALSE, &photos, outside != JNI_FALSE),
+        None => m.post(&text, None, anonymous != JNI_FALSE, &photos),
     };
-    let Some(photos) = photos else {
-        throw(&mut env, "bad photo list");
-        return std::ptr::null_mut();
-    };
-    let photos: Vec<Vec<u8>> = photos.into_iter().map(|(_, d)| d).collect();
-    let r = m.post(&text, parent.as_deref(), anonymous != JNI_FALSE, &photos);
     string_or_throw(&mut env, r)
+}
+
+/// Photos packed like `publishSite`'s files, or null for none. Throws if garbled.
+fn photo_list(env: &mut JNIEnv, photos: &JByteArray) -> Option<Vec<Vec<u8>>> {
+    if photos.is_null() {
+        return Some(Vec::new());
+    }
+    let files = env.convert_byte_array(photos).ok().and_then(|b| unpack_files(&b));
+    if files.is_none() {
+        throw(env, "bad photo list");
+    }
+    files.map(|f| f.into_iter().map(|(_, d)| d).collect())
 }
 
 /// A post and its replies, as JSON (see `Mobile::thread`).
@@ -630,6 +638,116 @@ pub extern "system" fn Java_org_socialmesh_android_Native_anonymousInThread(mut 
     let Some(id) = jstr(&mut env, &id) else { return std::ptr::null_mut() };
     let r = m.anonymous_in_thread(&id);
     string_or_throw(&mut env, r)
+}
+
+// ---- communities, and what goes out through a bridge ----------------------------
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_communitiesJson(mut env: JNIEnv, _: JClass, handle: jlong) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let r = m.communities_json();
+    string_or_throw(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_communityThreads(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    address: JString,
+    limit: jint,
+    all: jboolean,
+) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(address) = jstr(&mut env, &address) else { return std::ptr::null_mut() };
+    let r = m.community_threads(&address, limit.max(0) as usize, all != 0);
+    string_or_throw(&mut env, r)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_followCommunity(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    address: JString,
+    on: jboolean,
+) {
+    let Some(m) = mobile(handle) else { return };
+    let Some(address) = jstr(&mut env, &address) else { return };
+    if let Err(e) = m.follow_community(&address, on != JNI_FALSE) {
+        throw(&mut env, format!("{e:#}"));
+    }
+}
+
+/// Returns the new community's address; throws.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_newCommunity(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    name: JString,
+    about: JString,
+) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(name) = jstr(&mut env, &name) else { return std::ptr::null_mut() };
+    let Some(about) = jstr(&mut env, &about) else { return std::ptr::null_mut() };
+    let r = m.new_community(&name, &about);
+    string_or_throw(&mut env, r)
+}
+
+/// Start a thread (see `Mobile::start_thread`). Returns its ID; throws.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_startThread(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    address: JString,
+    title: JString,
+    text: JString,
+    anonymous: jboolean,
+    photos: JByteArray,
+    outside: jboolean,
+) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let Some(address) = jstr(&mut env, &address) else { return std::ptr::null_mut() };
+    let Some(title) = jstr(&mut env, &title) else { return std::ptr::null_mut() };
+    let Some(text) = jstr(&mut env, &text) else { return std::ptr::null_mut() };
+    let Some(photos) = photo_list(&mut env, &photos) else { return std::ptr::null_mut() };
+    let r = m.start_thread(&address, &title, &text, anonymous != JNI_FALSE, &photos, outside != JNI_FALSE);
+    string_or_throw(&mut env, r)
+}
+
+/// Ask for a post sent outside to be deleted there. Throws.
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_withdraw(mut env: JNIEnv, _: JClass, handle: jlong, id: JString) {
+    let Some(m) = mobile(handle) else { return };
+    let Some(id) = jstr(&mut env, &id) else { return };
+    if let Err(e) = m.withdraw(&id) {
+        throw(&mut env, format!("{e:#}"));
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_outsideJson(mut env: JNIEnv, _: JClass, handle: jlong) -> jstring {
+    let Some(m) = mobile(handle) else { return std::ptr::null_mut() };
+    let s = m.outside_json();
+    string(&mut env, &s)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_socialmesh_android_Native_setOutside(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    agreed: jboolean,
+    by_default: jboolean,
+    name: JString,
+) {
+    let Some(m) = mobile(handle) else { return };
+    let Some(name) = jstr(&mut env, &name) else { return };
+    if let Err(e) = m.set_outside(agreed != JNI_FALSE, by_default != JNI_FALSE, &name) {
+        throw(&mut env, format!("{e:#}"));
+    }
 }
 
 // ---- Wi-Fi Direct --------------------------------------------------------------

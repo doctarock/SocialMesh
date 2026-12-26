@@ -116,9 +116,48 @@ object Native {
     /**
      * Post, or reply to [parent] (null: a new thread). [anonymous]: no name on a new post; on a
      * reply, this person's key for that thread only. [photos]: JPEG/PNG packed like publishSite's
-     * files, or null. Returns the post's ID; throws.
+     * files, or null. [outside]: also send a signed reply back where the post it answers came
+     * from. Returns the post's ID; throws, with a message starting "NOT_AGREED" if the person
+     * hasn't agreed to that yet.
      */
-    @JvmStatic external fun post(handle: Long, text: String, parent: String?, anonymous: Boolean, photos: ByteArray?): String?
+    @JvmStatic external fun post(
+        handle: Long,
+        text: String,
+        parent: String?,
+        anonymous: Boolean,
+        photos: ByteArray?,
+        outside: Boolean,
+    ): String?
+
+    /** [{address, short, name, about, threads, followed, mine, host, outlet}]; the last two may be null. */
+    @JvmStatic external fun communitiesJson(handle: Long): String?
+
+    /** A community's newest threads, as the feed gives posts. */
+    @JvmStatic external fun communityThreads(handle: Long, address: String, limit: Int, all: Boolean): String?
+
+    @JvmStatic external fun followCommunity(handle: Long, address: String, on: Boolean)
+
+    /** Start a community. Returns its address; throws. */
+    @JvmStatic external fun newCommunity(handle: Long, name: String, about: String): String?
+
+    /** Start a thread in a community; [anonymous], [photos] and [outside] as for [post]. */
+    @JvmStatic external fun startThread(
+        handle: Long,
+        address: String,
+        title: String,
+        text: String,
+        anonymous: Boolean,
+        photos: ByteArray?,
+        outside: Boolean,
+    ): String?
+
+    /** Ask for a post sent outside to be deleted there. Throws. */
+    @JvmStatic external fun withdraw(handle: Long, id: String)
+
+    /** {"agreed", "by_default", "name", "notice"}: whether replies leave SocialMesh. */
+    @JvmStatic external fun outsideJson(handle: Long): String?
+
+    @JvmStatic external fun setOutside(handle: Long, agreed: Boolean, byDefault: Boolean, name: String)
 
     /** {"anonymous_as", "posts": [post with "depth", or {"id","depth","muted":true}]}. */
     @JvmStatic external fun thread(handle: Long, id: String): String?

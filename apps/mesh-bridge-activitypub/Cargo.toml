@@ -1,0 +1,43 @@
+[package]
+name = "mesh-bridge-activitypub"
+description = "Copies fediverse communities into SocialMesh, and replies back"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mesh-bridge"
+path = "src/main.rs"
+
+[lib]
+name = "mesh_bridge"
+
+[dependencies]
+mesh-crypto.workspace = true
+mesh-object.workspace = true
+mesh-store.workspace = true
+mesh-forum.workspace = true
+mesh-node.workspace = true
+mesh-transport-tcp.workspace = true
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+hex.workspace = true
+tracing-subscriber.workspace = true
+axum = { version = "0.7", default-features = false, features = ["http1", "tokio", "query"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde_json = "1"
+base64 = "0.22"
+# Signing and checking are ring's (constant time); rsa only makes the keys,
+# because ring can't.
+ring = "0.17"
+rsa = { version = "0.9", features = ["pem"] }
+time = { version = "0.3", features = ["parsing", "formatting"] }
+httpdate = "1"
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+
+[dev-dependencies]
+tempfile.workspace = true

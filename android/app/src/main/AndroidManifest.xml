@@ -60,6 +60,12 @@
             </intent-filter>
         </activity>
         <activity android:name=".SitesActivity" android:exported="false" />
+        <activity android:name=".CommunitiesActivity" android:exported="false" />
+        <activity
+            android:name=".CommunityActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="false" />
         <activity
             android:name=".ThreadActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"

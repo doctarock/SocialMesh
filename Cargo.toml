@@ -23,6 +23,7 @@ mesh-datagram = { path = "crates/mesh-datagram" }
 mesh-transport-audio = { path = "transports/mesh-transport-audio" }
 mesh-transport-ble = { path = "transports/mesh-transport-ble" }
 mesh-site = { path = "crates/mesh-site" }
+mesh-forum = { path = "crates/mesh-forum" }
 
 anyhow = "1"
 thiserror = "2"
@@ -41,3 +42,9 @@ chacha20poly1305 = "0.10"
 argon2 = "0.5"
 raptorq = "2.0"
 hound = "3.5"
+
+# Making RSA keys (the fediverse bridge) takes many seconds unoptimised.
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

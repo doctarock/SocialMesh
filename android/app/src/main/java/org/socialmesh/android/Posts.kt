@@ -163,6 +163,14 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
         text = "Anonymous"
         setOnCheckedChangeListener { _, _ -> explain() }
     }
+    /** Also send it to the network the community is copied from. */
+    private val outside = CheckBox(activity).apply { visibility = View.GONE }
+    private val title = EditText(activity).apply {
+        hint = "Title"
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        isSingleLine = true
+        visibility = View.GONE
+    }
     private val note = Ui.note(activity, "")
     private val photoButton = Button(activity).apply {
         text = "Photo"
@@ -178,8 +186,15 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
     private var parent: String? = null
     private var anonymousAs: String? = null
 
+    /** The community a new thread goes in, if any. */
+    private var community: String? = null
+
+    /** The server this could also go to, if any. */
+    private var outlet: String? = null
+
     val view: LinearLayout = Ui.card(activity).apply {
         addView(replyingTo)
+        addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(stripScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(
@@ -192,6 +207,7 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
             },
             LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
         )
+        addView(outside)
         addView(note)
     }
 
@@ -199,15 +215,32 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
         replyTo(null, null, null)
     }
 
-    /** Reply to [id] (by [who], for the label), or write a new post if null. */
-    fun replyTo(id: String?, who: String?, anonymousAs: String?) {
+    /** Start threads in the community at [address], which can also go to [outlet]. Off by default: threads go out only when asked. */
+    fun threadsIn(address: String, outlet: String?) {
+        community = address
+        title.visibility = View.VISIBLE
+        input.hint = "Text (optional)"
+        postButton.text = "Post"
+        offer(outlet, false)
+    }
+
+    /** Show the choice to send this to [host] too, ticked if [on]. */
+    private fun offer(host: String?, on: Boolean) {
+        outlet = host
+        outside.text = "Also goes to $host, under your name"
+        outside.isChecked = host != null && on
+        explain()
+    }
+
+    /** Reply to [id] (by [who], for the label), or write a new post if null. [outlet]: where the reply can also go. */
+    fun replyTo(id: String?, who: String?, anonymousAs: String?, outlet: String? = null) {
         parent = id
         this.anonymousAs = anonymousAs
         input.hint = if (id == null) "Write a post" else "Write a reply"
         postButton.text = if (id == null) "Post" else "Reply"
         replyingTo.text = if (who != null) "Replying to $who" else ""
         replyingTo.visibility = if (who != null) View.VISIBLE else View.GONE
-        explain()
+        offer(outlet, outlet != null && Outside.load().byDefault)
     }
 
     fun focus() {
@@ -215,6 +248,8 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
     }
 
     private fun explain() {
+        // Anonymous posts never leave SocialMesh.
+        outside.visibility = if (outlet != null && !anonymous.isChecked) View.VISIBLE else View.GONE
         note.text = when {
             !anonymous.isChecked -> "Signed by you. It reaches people as you meet them."
             parent == null ->
@@ -222,7 +257,8 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
                     "this one. It can't be withdrawn."
             else ->
                 "Shown as Anonymous ${anonymousAs ?: ""}: the same name for all your replies in this thread, and a " +
-                    "different one in every other thread. Sent by way of another phone."
+                    "different one in every other thread. Sent by way of another phone." +
+                    if (outlet != null) " It stays on SocialMesh and doesn't go to $outlet." else ""
         }
     }
 
@@ -282,7 +318,11 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
 
     private fun send() {
         val text = input.text.toString().trim()
-        if (text.isEmpty() && photos.isEmpty()) {
+        if (community != null && title.text.isBlank()) {
+            title.error = "Give it a title"
+            return
+        }
+        if (community == null && text.isEmpty() && photos.isEmpty()) {
             input.error = "Write something first"
             return
         }
@@ -291,25 +331,43 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
             return
         }
         val anon = anonymous.isChecked
+        val host = outlet
+        if (host != null && !anon && outside.isChecked) {
+            if (Outside.load().agreed) {
+                sendNow(text, false, true)
+            } else {
+                // The first time: nothing goes out until they've agreed.
+                Outside.ask(activity, host, agreed = { sendNow(text, false, true) }, hereOnly = { sendNow(text, false, false) })
+            }
+            return
+        }
         if (anon && parent == null) {
             AlertDialog.Builder(activity)
                 .setTitle("Post anonymously?")
                 .setMessage("No one can tell who wrote it, including you later: it can't be edited or withdrawn.")
-                .setPositiveButton("Post") { _, _ -> sendNow(text, true) }
+                .setPositiveButton("Post") { _, _ -> sendNow(text, true, false) }
                 .setNegativeButton("Cancel", null)
                 .show()
         } else {
-            sendNow(text, anon)
+            sendNow(text, anon, false)
         }
     }
 
-    private fun sendNow(text: String, anon: Boolean) {
+    private fun sendNow(text: String, anon: Boolean, out: Boolean) {
         val packed = Photos.pack(photos)
         val parent = parent
+        val place = community
+        val heading = title.text.toString().trim()
         postButton.isEnabled = false
         Thread {
             val r = try {
-                Result.success(Mesh.post(text, parent, anon, packed))
+                Result.success(
+                    if (place != null) {
+                        Mesh.startThread(place, heading, text, anon, packed, out)
+                    } else {
+                        Mesh.post(text, parent, anon, packed, out)
+                    },
+                )
             } catch (e: RuntimeException) {
                 Result.failure(e)
             }
@@ -321,10 +379,17 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
                         return@onSuccess
                     }
                     input.setText("")
+                    title.setText("")
                     photos.clear()
                     showStrip()
                     anonymous.isChecked = false
-                    toast(if (anon) "Sent anonymously: it appears once it's spread" else "Posted")
+                    toast(
+                        when {
+                            anon -> "Sent anonymously: it appears once it's spread"
+                            out -> "Posted. It goes to $outlet when it reaches the bridge"
+                            else -> "Posted"
+                        },
+                    )
                     onPosted(id)
                 }.onFailure { e -> toast("Not posted: ${e.message}") }
             }
@@ -335,6 +400,65 @@ internal class Composer(private val activity: Activity, private val onPosted: (S
 
     companion object {
         const val REQ_PHOTOS = 40
+    }
+}
+
+/** Whether what this person writes also leaves SocialMesh, through bridges. */
+internal class Outside(val agreed: Boolean, val byDefault: Boolean, val name: String, val notice: String) {
+    companion object {
+        fun load(): Outside {
+            val o = JSONObject(Mesh.outsideJson() ?: "{}")
+            return Outside(o.optBoolean("agreed"), o.optBoolean("by_default", true), o.optString("name"), o.optString("notice"))
+        }
+
+        private fun nameField(activity: Activity, now: String) = EditText(activity).apply {
+            hint = "Name to show there (optional)"
+            setText(now)
+            isSingleLine = true
+            filters = arrayOf(android.text.InputFilter.LengthFilter(30))
+        }
+
+        private fun padded(activity: Activity, vararg views: View) = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Ui.dp(activity, 20)
+            setPadding(p, Ui.dp(activity, 8), p, 0)
+            for (v in views) addView(v)
+        }
+
+        /** Before the first post goes to [host]. */
+        fun ask(activity: Activity, host: String, agreed: () -> Unit, hereOnly: () -> Unit) {
+            val o = load()
+            val name = nameField(activity, o.name)
+            AlertDialog.Builder(activity)
+                .setTitle("Send this to $host too?")
+                .setMessage(o.notice)
+                .setView(padded(activity, name))
+                .setPositiveButton("Agree and send") { _, _ ->
+                    Mesh.setOutside(true, o.byDefault, name.text.toString())
+                    agreed()
+                }
+                .setNeutralButton("Only SocialMesh") { _, _ -> hereOnly() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        fun settings(activity: Activity) {
+            val o = load()
+            val name = nameField(activity, o.name)
+            val on = CheckBox(activity).apply {
+                text = "Send my replies back to where the post came from"
+                isChecked = o.agreed && o.byDefault
+            }
+            AlertDialog.Builder(activity)
+                .setTitle("Replies outside SocialMesh")
+                .setMessage(o.notice)
+                .setView(padded(activity, on, name))
+                .setPositiveButton("Save") { _, _ ->
+                    Mesh.setOutside(o.agreed || on.isChecked, on.isChecked, name.text.toString())
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
     }
 }
 
@@ -358,7 +482,10 @@ internal object PostViews {
         val id = p.getString("id")
         val c = Ui.card(activity, onClick = onTap, onLongClick = { actions(activity, p, onChanged) })
         val replies = p.optInt("replies")
-        c.addView(Ui.note(activity, "${who(p, anonymousAs)} · ${Ui.ago(p.getLong("created_ms"))}"))
+        val copied = !p.isNull("source")
+        val place = if (p.isNull("community")) "" else " · ${p.getString("community")}"
+        c.addView(Ui.note(activity, "${who(p, anonymousAs)} · ${Ui.ago(p.getLong("created_ms"))}$place${if (copied) " · copied by a bridge" else ""}"))
+        if (!p.isNull("title")) c.addView(Ui.text(activity, p.getString("title"), 17f, bold = true))
         val body = p.optString("body")
         if (body.isNotEmpty()) c.addView(Ui.text(activity, body, 16f))
         val photos = p.optJSONArray("photos")
@@ -383,6 +510,27 @@ internal object PostViews {
     /** Long press: copy the text; mute the author (unless it's you, or there's no author). */
     private fun actions(activity: Activity, p: JSONObject, onChanged: () -> Unit) {
         val items = mutableListOf("Copy text" to { Ui.copy(activity, "Post", p.optString("body")) })
+        if (!p.isNull("source")) {
+            val source = p.getString("source")
+            items += "Open the original…" to { openOriginal(activity, source) }
+        }
+        if (p.optBoolean("mine") && p.optBoolean("sent")) {
+            items += "Take back from outside…" to {
+                AlertDialog.Builder(activity)
+                    .setTitle("Take it back?")
+                    .setMessage("The bridge asks for it to be deleted there. Other servers may keep copies. It stays on SocialMesh.")
+                    .setPositiveButton("Take back") { _, _ ->
+                        try {
+                            Mesh.withdraw(p.getString("id"))
+                        } catch (e: RuntimeException) {
+                            Toast.makeText(activity, "Couldn't: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
+                        onChanged()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
         val author = if (p.isNull("author_id")) null else p.optString("author_id")
         if (author != null && !p.optBoolean("mine")) {
             items += "Mute ${p.getString("author")}" to {
@@ -405,6 +553,25 @@ internal object PostViews {
             .show()
     }
 
+    /** Opening a web address tells that site this phone looked: never without asking. */
+    private fun openOriginal(activity: Activity, source: String) {
+        AlertDialog.Builder(activity)
+            .setTitle("Open in your browser?")
+            .setMessage("$source\n\nThis uses the Internet, and that site will see that you opened it.")
+            .setPositiveButton("Open") { _, _ ->
+                try {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source)).addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (e: RuntimeException) {
+                    Toast.makeText(activity, "No browser to open it with.", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** A copy whose original was deleted, but which has replies. */
+    fun removed(activity: Activity): TextView = Ui.note(activity, "Removed where it came from")
+
     /** A muted reply keeps its place in the thread. */
     fun muted(activity: Activity): TextView = Ui.note(activity, "A reply from someone you muted")
 
@@ -417,7 +584,8 @@ internal object PostViews {
         }
         val ids = (0 until muted.length()).map { muted.getString(it) }
         // The short form people see: the first four bytes after the format byte.
-        val labels = ids.map { it.drop(2).take(8).uppercase() }.toTypedArray()
+        // Someone copied from elsewhere goes by their address there.
+        val labels = ids.map { if (it.startsWith("http")) it.substringAfter("://") else it.drop(2).take(8).uppercase() }.toTypedArray()
         AlertDialog.Builder(activity)
             .setTitle("Muted (tap to unmute)")
             .setItems(labels) { _, which ->

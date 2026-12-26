@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Communities** (SPEC.md §13): named places for threads with titles, with
+  replies as before. `mesh community …`; on Android, the Communities screen.
+  Followed ones show in the feed.
+- **Fediverse bridge** (`mesh-bridge`, docs/FEDIVERSE-BRIDGE.md): copies
+  communities from ActivityPub forums (PieFed, Lemmy) into the mesh, marked
+  as copies, with edits and removals passed on. Signed replies go back out
+  by default once you've agreed (`mesh outside`; on Android, asked the first
+  time); anonymous posts never do. Tried with PieFed 1.9 and Lemmy 0.19.22 on
+  a private network, not yet with a real community.
+- Copies from elsewhere are sent after everything written on the mesh, and
+  have a storage limit of their own.
 - **Passphrase for keys at rest** (SPEC.md §12.1): identity, anonymous,
   link and site keys can be encrypted under a passphrase (Argon2id,
   XChaCha20-Poly1305). `mesh identity lock` / `unlock`; other commands ask

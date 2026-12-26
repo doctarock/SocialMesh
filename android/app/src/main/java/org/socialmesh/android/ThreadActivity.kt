@@ -97,6 +97,8 @@ class ThreadActivity : Activity() {
             val depth = p.optInt("depth")
             val view = if (p.optBoolean("muted")) {
                 Ui.card(this).apply { addView(PostViews.muted(this@ThreadActivity)) }
+            } else if (p.optBoolean("removed")) {
+                Ui.card(this).apply { addView(PostViews.removed(this@ThreadActivity)) }
             } else {
                 PostViews.card(this, p, anonymousAs, allPhotos = true, onTap = null, onChanged = { refresh() }).apply {
                     setOnClickListener { replyTo(p) }
@@ -104,15 +106,17 @@ class ThreadActivity : Activity() {
             }
             (view.layoutParams as? LinearLayout.LayoutParams)?.leftMargin = step * minOf(depth, 4)
             list.addView(view)
-            if (i == 0 && first) composer.replyTo(p.getString("id"), null, anonymousAs)
+            if (i == 0 && first) composer.replyTo(p.getString("id"), null, anonymousAs, outlet(p))
         }
         if (posts.length() > 1) {
             list.addView(Ui.note(this, "Tap a post to reply to it."), 1)
         }
     }
 
+    private fun outlet(p: JSONObject): String? = if (p.isNull("outlet")) null else p.getString("outlet")
+
     private fun replyTo(p: JSONObject) {
-        composer.replyTo(p.getString("id"), PostViews.who(p, anonymousAs), anonymousAs)
+        composer.replyTo(p.getString("id"), PostViews.who(p, anonymousAs), anonymousAs, outlet(p))
         composer.focus()
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }

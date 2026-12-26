@@ -17,6 +17,7 @@ use mesh_crypto::vault::{self, Vault, VaultError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+mod community;
 mod site;
 
 #[derive(Parser)]
@@ -148,6 +149,22 @@ enum Cmd {
         /// public from a relay and nearby peers can't tell this device wrote it.
         #[arg(long)]
         private_route: bool,
+        /// Keep this reply on the mesh. Otherwise a signed reply to a post
+        /// copied from another network goes back there too, once you've agreed
+        /// to that (`mesh outside on`).
+        #[arg(long)]
+        mesh_only: bool,
+    },
+    /// Communities: named places for titled threads, some copied from other
+    /// networks by a bridge.
+    Community {
+        #[command(subcommand)]
+        cmd: community::CommunityCmd,
+    },
+    /// What leaves the mesh, through bridges to other networks.
+    Outside {
+        #[command(subcommand)]
+        cmd: community::OutsideCmd,
     },
     /// Queue an object's attachments for download. A running `mesh run` fetches
     /// them from connected peers.
@@ -350,34 +367,41 @@ async fn main() -> Result<()> {
                 save_direct(&store, &create(c, Author::Signed(&k))?)
             }
         }
-        Cmd::Reply { parent, text, anonymous, ownerless, attach, keep_metadata, private_route } => {
+        Cmd::Reply { parent, text, anonymous, ownerless, attach, keep_metadata, private_route, mesh_only } => {
             let k = load_identity(&home)?;
             let store = Store::open(&home)?;
             let parent_id = store.resolve(&parent)?;
-            let root = thread_root(&store, parent_id)?;
+            let parent_id = mesh_forum::current(&store, &parent_id)?;
             let c = attach_files(&store, Content::post(text).reply_to(parent_id), &attach, anonymous || ownerless || private_route, keep_metadata)?;
             if ownerless {
                 save_private(&store, &create(coarsen(c), Author::Ownerless)?)
             } else if anonymous {
-                let tk = Keypair::derive_thread_key(&load_anon_secret(&home)?, &root);
+                let tk = Keypair::derive_thread_key(&load_anon_secret(&home)?, &mesh_forum::thread_scope(&store, &parent_id)?);
                 println!("Replying as Anonymous {}", tk.public().id().short());
                 save_private(&store, &create(coarsen(c), Author::Signed(&tk))?)
-            } else if private_route {
-                save_private(&store, &create(coarsen(c), Author::Signed(&k))?)
             } else {
-                save_direct(&store, &create(c, Author::Signed(&k))?)
+                let obj = if private_route {
+                    let obj = create(coarsen(c), Author::Signed(&k))?;
+                    save_private(&store, &obj)?;
+                    obj
+                } else {
+                    let obj = create(c, Author::Signed(&k))?;
+                    save_direct(&store, &obj)?;
+                    obj
+                };
+                community::reply_out(&home, &store, &k, &obj, private_route, mesh_only)
             }
         }
         Cmd::Feed { limit } => {
             let store = Store::open(&home)?;
             let me = load_identity(&home)?.public().id();
-            let roots = store.roots(limit)?;
+            let roots = mesh_forum::feed(&store, &mesh_forum::followed(&home), limit)?;
             if roots.is_empty() {
                 println!("(nothing yet: publish something, or `mesh peer add` and `mesh run`)");
             }
             for o in roots {
                 print_object(&o, me, None, Some(&store));
-                let n = store.count_children(&o.id())?;
+                let n = mesh_forum::replies(&store, &o.id())?.len();
                 if n > 0 {
                     println!("  ↳ {n} repl{}  (mesh object show {})", if n == 1 { "y" } else { "ies" }, o.id().short());
                 }
@@ -388,7 +412,7 @@ async fn main() -> Result<()> {
         Cmd::Object { cmd: ObjectCmd::Show { id } } => {
             let store = Store::open(&home)?;
             let me = load_identity(&home)?.public().id();
-            let id = store.resolve(&id)?;
+            let id = mesh_forum::current(&store, &store.resolve(&id)?)?;
             let o = store.get(&id)?.context("object not stored locally")?;
             println!("id:      {}", o.id());
             println!("kind:    {}", o.object().kind);
@@ -468,6 +492,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Audio { cmd } => audio(&home, cmd),
         Cmd::Site { cmd } => site::run(&home, cmd),
+        Cmd::Community { cmd } => community::run(&home, cmd),
+        Cmd::Outside { cmd } => community::outside(&home, cmd),
         Cmd::Import { file } => {
             let store = Store::open(&home)?;
             let mut f = std::io::BufReader::new(fs::File::open(&file)?);
@@ -689,17 +715,6 @@ fn load_anon_secret(home: &Path) -> Result<[u8; 32]> {
     read_secret(&path)
 }
 
-/// Walk parents to find the thread root (bounded, and tolerant of missing ancestors).
-fn thread_root(store: &Store, mut id: Digest) -> Result<Digest> {
-    for _ in 0..256 {
-        match store.get(&id)?.and_then(|o| o.object().parent) {
-            Some(p) => id = p,
-            None => break,
-        }
-    }
-    Ok(id)
-}
-
 /// Run a node. `rotate`: fresh link key each run, daily and on network change;
 /// otherwise the stable one in `link.key`. `me` is the posting identity, if
 /// any, used only to label your own posts in the output.
@@ -894,8 +909,21 @@ fn author_label(o: &VerifiedObject, me: Digest) -> String {
 
 fn print_object(o: &VerifiedObject, me: Digest, indent: Option<usize>, store: Option<&Store>) {
     let pad = "  ".repeat(indent.unwrap_or(0));
-    println!("{pad}{}  ·  {}  ·  {}", author_label(o, me), o.id().short(), when(o.object().created_ms));
-    for line in o.object().body.lines() {
+    let shown = mesh_forum::shown(o);
+    match &shown.copied {
+        Some(c) => println!(
+            "{pad}{}, copied by bridge {}  ·  {}  ·  {}",
+            c.author,
+            author_label(o, me),
+            o.id().short(),
+            when(c.published)
+        ),
+        None => println!("{pad}{}  ·  {}  ·  {}", author_label(o, me), o.id().short(), when(o.object().created_ms)),
+    }
+    if let Some(t) = &shown.title {
+        println!("{pad}  # {t}");
+    }
+    for line in shown.text.lines() {
         println!("{pad}  {line}");
     }
     for (i, a) in o.object().attachments.iter().enumerate() {
@@ -903,16 +931,28 @@ fn print_object(o: &VerifiedObject, me: Digest, indent: Option<usize>, store: Op
         let state = state.map(|s| format!(", {s}")).unwrap_or_default();
         println!("{pad}  [attachment {}: {}, {}{state}]", i + 1, a.media_type, human_size(a.size));
     }
+    if let Some(c) = &shown.copied {
+        println!("{pad}  <{}>", c.source);
+    }
 }
 
 fn print_replies(store: &Store, id: &Digest, me: Digest, depth: usize) -> Result<()> {
     if depth > 32 {
         return Ok(());
     }
-    for c in store.children(id)? {
+    for item in mesh_forum::replies(store, id)? {
         println!();
-        print_object(&c, me, Some(depth), Some(store));
-        print_replies(store, &c.id(), me, depth + 1)?;
+        let id = match item {
+            mesh_forum::Item::Post(c) => {
+                print_object(&c, me, Some(depth), Some(store));
+                c.id()
+            }
+            mesh_forum::Item::Removed(id) => {
+                println!("{}[removed where it came from]", "  ".repeat(depth));
+                id
+            }
+        };
+        print_replies(store, &id, me, depth + 1)?;
     }
     Ok(())
 }
