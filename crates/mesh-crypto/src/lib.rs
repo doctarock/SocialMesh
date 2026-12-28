@@ -4,6 +4,8 @@
 //! implement any primitive itself. Every interoperability-relevant choice made
 //! here is specified in `SPEC.md`.
 
+pub mod vault;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use rand::RngCore;

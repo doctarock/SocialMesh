@@ -100,6 +100,26 @@ link) only while linked. Signal strength and direction finding can locate
 any transmitting radio; this is a property of radio, not something the
 protocol can hide.
 
+### Wi-Fi Direct presence
+
+Wi-Fi Direct adverts are like the Bluetooth ones: a fixed service type and a
+random token, replaced with the link key, and no identity. Two things differ:
+
+- **The phone's Wi-Fi Direct name is visible.** While Wi-Fi Direct looks for
+  phones, Android answers scans with the name set under Settings → Wi-Fi →
+  Wi-Fi Direct (often the phone model, sometimes the owner's name). The app
+  can't change it. Rename it to something generic, or turn Wi-Fi Direct off
+  (⋮ → Wi-Fi Direct) and rely on Bluetooth. Android randomises the radio
+  address.
+- **The group passphrase is in the advert.** Anyone nearby can join the
+  group. That gets them what the LAN gets them: a node to connect to, behind
+  the same encryption as every other link. The node listens only on the
+  group's own address.
+
+Up to Android 12, Android counts Wi-Fi Direct as location access, so the app
+asks for location permission (it never reads a location) and, while Wi-Fi
+Direct is on, runs its background service as a location-type service.
+
 ### Presence on a local network
 
 LAN beacons do not contain an identity. They do reveal that *a* SocialMesh node
@@ -108,9 +128,25 @@ is itself risky, use `mesh run --no-beacon` (listen only) or `--no-lan`.
 
 ### Device seizure
 
-`identity.key` and `anonymous.key` are stored **unencrypted**. Whoever gets
-the data directory can sign as you and link every one of your thread-anonymous
-replies. Planned: passphrase encryption at rest.
+Keys (`identity.key`, `anonymous.key`, the link key and site keys) are
+stored unencrypted **unless you set a passphrase** (`mesh identity lock`, or
+Passphrase… in the phone app's menu). Without one, whoever gets the data
+directory can sign as you and link every one of your thread-anonymous
+replies.
+
+With a passphrase the keys are encrypted (Argon2id, 64 MiB, then
+XChaCha20-Poly1305; SPEC.md §12.1). Limits:
+
+- A weak passphrase can be guessed offline; Argon2id only slows that down.
+- While SocialMesh is running, the keys are in memory: a device taken
+  unlocked and running gives them up.
+- Copies written before the passphrase was set may survive on flash or
+  disk until overwritten. For full protection, set a passphrase on a new
+  home before creating keys, or start a fresh identity after locking.
+- The posts, sites and peers in the store are not encrypted; only the keys
+  are. Your own anonymous posts are still not distinguishable from relayed
+  ones there (below).
+- Forgetting the passphrase loses the keys; there is no recovery.
 
 Anonymous posts themselves are stored identically to anonymous posts relayed
 for others, so the object store alone doesn't show which ones you wrote. The
@@ -231,9 +267,33 @@ saw and agreed to.
   link to an outside website that you then click.
 - **Local storage** is per app and per device, never sent anywhere.
 
+### Communities and bridges (SPEC.md §13)
+
+- **A bridge can lie.** It can invent, change or leave out copies; nothing
+  proves what the original said. Clients mark copies and name the bridge. Only
+  the bridge a community names can put copies in it, but anyone can start a
+  community that claims to be copied from somewhere.
+- **Replies that go out are public for good**, tied to the person's SocialMesh
+  identity, and shown under an account whose key the bridge holds: its operator
+  can post as that account there, not on the mesh. Nothing goes out until the
+  person has agreed, and each reply says where it's going.
+- **Anonymous posts stay in** because clients never make permits for them. A
+  bridge can't check that: a thread-scoped key looks like any other.
+- **A permit is public.** Everyone on the mesh can see who sends posts out.
+- **Removal is a request.** Phones that are offline, or run something else,
+  keep their copies.
+- **Following a community isn't announced.** The bridge and the fediverse
+  can't tell who reads its copies. Opening an original in a browser does tell
+  that site, so clients ask first.
+- **Running a bridge** makes its operator reachable and answerable: it has a
+  domain, and it fetches addresses strangers give it (HTTPS to public addresses
+  only, with small limits). `bridge.db` holds the accounts' keys unencrypted,
+  even if the home has a passphrase.
+
 ## Known gaps to close before public use
 
-1. Passphrase-protected keys at rest.
+1. ~~Passphrase-protected keys at rest~~: done (SPEC.md §12.1). Still
+   open: encrypting the store itself.
 2. Clock sanity policy for `created_ms` (currently the author's unverified claim).
 3. Cover for receiving: a device fetching a file right after it's posted can hint at interest.
 4. Independent security review of the secure channel, handshake and object format.

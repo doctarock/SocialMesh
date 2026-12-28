@@ -9,11 +9,12 @@
 //! (`org.socialmesh.android.Native`). Every call is blocking and safe from
 //! any thread.
 
-use anyhow::{Context, Result};
-use mesh_crypto::{Digest, Keypair};
+use anyhow::{bail, Context, Result};
+use mesh_crypto::vault::{Vault, VaultError};
+use mesh_crypto::Keypair;
 use mesh_discovery::LanDiscovery;
+use mesh_object::forum::{self, Body};
 use mesh_node::{Config, Event as NodeEvent, Node, Running};
-use mesh_object::{create, Author, Content, VerifiedObject};
 use mesh_store::Store;
 use mesh_transport_ble::{codec, BleDiscovery, BleRadio, BleTransport, Command, Event as BleEvent};
 use mesh_transport_tcp::{TcpTransport, DEFAULT_PORT};
@@ -23,14 +24,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc};
 
+mod communities;
 pub mod jni;
 mod hosts;
+mod posts;
 mod site;
 mod site_publish;
 mod sound;
+mod wifi;
 
+pub use posts::MAX_PHOTOS;
 pub use site::ViewFile;
 pub use site_publish::SiteTarget;
+pub use wifi::WIFI_PORT;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -50,15 +56,37 @@ pub struct Mobile {
     node_events: Mutex<broadcast::Receiver<NodeEvent>>,
     me: Keypair,
     home: std::path::PathBuf,
+    /// The home's keys (encrypted under a passphrase, or not).
+    vault: Mutex<Vault>,
     ears: Mutex<sound::Ears>,
+    wifi: wifi::Wifi,
     rt: tokio::runtime::Runtime,
 }
 
 impl Mobile {
-    /// Open (or create) the node in `home` and start it.
+    /// Open (or create) the node in `home` and start it. Fails if the
+    /// home's keys are encrypted (see [`Mobile::start_unlocked`]).
     pub fn start(home: &Path, opts: Options) -> Result<Mobile> {
+        Self::start_unlocked(home, opts, None)
+    }
+
+    /// Whether `home`'s keys are encrypted under a passphrase.
+    pub fn is_locked(home: &Path) -> bool {
+        Vault::is_locked(home)
+    }
+
+    /// Start, with the passphrase if the keys are encrypted. Errors begin
+    /// `LOCKED` (none given) or `WRONG_PASSPHRASE`, so the app can ask.
+    pub fn start_unlocked(home: &Path, opts: Options, passphrase: Option<&str>) -> Result<Mobile> {
         std::fs::create_dir_all(home).with_context(|| format!("creating {}", home.display()))?;
-        let me = load_or_create_identity(home)?;
+        let vault = match Vault::open(home, passphrase) {
+            Ok(v) => v,
+            Err(VaultError::NeedsPassphrase) => bail!("LOCKED: SocialMesh's keys are encrypted; enter the passphrase"),
+            Err(VaultError::WrongPassphrase) => bail!("WRONG_PASSPHRASE: that passphrase doesn't unlock SocialMesh"),
+            Err(e) => return Err(e.into()),
+        };
+        // Same file as the CLI (`identity.key`), so a home works with both.
+        let me = Keypair::from_seed(&vault.read_or_create(&home.join("identity.key"))?);
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let _enter = rt.enter();
 
@@ -77,6 +105,10 @@ impl Mobile {
         let node = Node::new(Keypair::generate(), store, Arc::new(TcpTransport), config);
         node.add_transport(Arc::new(BleTransport(radio.clone())), Some("radio".into()));
         node.add_discovery(Arc::new(BleDiscovery(radio)));
+        // Wi-Fi Direct: listens only once the app reports a group (see wifi.rs).
+        let (wifi, wifi_transport, wifi_discovery) = wifi::Wifi::new();
+        node.add_transport(Arc::new(wifi_transport), Some("group".into()));
+        node.add_discovery(Arc::new(wifi_discovery));
         if opts.lan {
             node.add_discovery(Arc::new(LanDiscovery::default()));
         }
@@ -90,7 +122,9 @@ impl Mobile {
             node_events: Mutex::new(node_events),
             me,
             home: home.to_path_buf(),
+            vault: Mutex::new(vault),
             ears: Mutex::new(sound::Ears::default()),
+            wifi,
             rt,
         })
     }
@@ -124,25 +158,12 @@ impl Mobile {
 
     /// Publish a signed text post, announced from this device. Returns its id.
     pub fn publish(&self, text: &str) -> Result<String> {
-        let obj = create(Content::post(text), Author::Signed(&self.me))?;
-        self.node.publish(&obj)?;
-        Ok(obj.id().to_hex())
+        self.post(text, None, false, &[])
     }
 
-    /// Newest top-level posts as a JSON array of
-    /// `{"id","author","mine","created_ms","body"}`.
+    /// Newest top-level posts as JSON (see [`Mobile::feed`]).
     pub fn feed_json(&self, limit: usize) -> Result<String> {
-        let me = self.me.public().id();
-        let roots = self.node.with_store(|s| s.roots(limit))?;
-        let mut out = String::from("[");
-        for (i, o) in roots.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            push_post(&mut out, o, me);
-        }
-        out.push(']');
-        Ok(out)
+        self.feed(limit)
     }
 
     /// The next thing worth telling the user, as a line of text, or `None`
@@ -190,28 +211,21 @@ fn describe(ev: &NodeEvent) -> Option<String> {
         NodeEvent::ObjectReceived { object, .. } => match mesh_object::site::SiteManifest::of(object.object()) {
             Some(Ok(m)) => format!("New site \"{}\"", m.title),
             Some(Err(_)) => return None,
+            None if object.object().kind == forum::KIND_COMMUNITY => {
+                format!("New community \"{}\"", forum::Community::of(object.object())?.name)
+            }
+            None if object.object().kind == forum::KIND_REMOVED => "New removal of a copied post".into(),
+            None if matches!(object.object().kind.as_str(), forum::KIND_PERMIT | forum::KIND_HIDDEN) => return None,
+            None if object.object().parent.is_some() => format!("New reply {}", object.id().short()),
             None => format!("New post {}", object.id().short()),
         },
+        NodeEvent::AttachmentComplete { manifest } => format!("Downloaded file {}", manifest.short()),
+        NodeEvent::Discovered { medium: mesh_discovery::Medium::WifiDirect, .. } => "Found a node via Wi-Fi Direct".into(),
         NodeEvent::Discovered { medium, .. } => format!("Found a node via {medium}"),
         NodeEvent::LinkKeyRotated { id } => format!("New link key {}", id.short()),
         NodeEvent::Listening(a) => format!("Listening on {a}"),
         _ => return None,
     })
-}
-
-fn push_post(out: &mut String, o: &VerifiedObject, me: Digest) {
-    let obj = o.object();
-    let author = obj.author.as_ref().map(|a| a.id());
-    let _ = write!(out, "{{\"id\":\"{}\",\"author\":", o.id().to_hex());
-    match author {
-        Some(a) => {
-            let _ = write!(out, "\"{}\"", a.short());
-        }
-        None => out.push_str("null"),
-    }
-    let _ = write!(out, ",\"mine\":{},\"created_ms\":{},\"body\":", author == Some(me), obj.created_ms);
-    push_json_str(out, &obj.body);
-    out.push('}');
 }
 
 fn push_json_str(out: &mut String, s: &str) {
@@ -232,16 +246,45 @@ fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// Same file and format as the CLI (`identity.key`, hex seed), so a home
-/// directory works with both.
-fn load_or_create_identity(home: &Path) -> Result<Keypair> {
-    let path = home.join("identity.key");
-    if !path.exists() {
-        std::fs::write(&path, hex::encode(mesh_crypto::random_bytes::<32>()))?;
+impl Mobile {
+    /// Read a secret file of this home (plain or encrypted).
+    pub(crate) fn read_secret(&self, path: &Path) -> Result<[u8; 32]> {
+        Ok(self.vault.lock().unwrap().read(path)?)
     }
-    let raw = hex::decode(std::fs::read_to_string(&path)?.trim()).context("identity.key is not hex")?;
-    let seed: [u8; 32] = raw.try_into().map_err(|_| anyhow::anyhow!("identity.key has the wrong length"))?;
-    Ok(Keypair::from_seed(&seed))
+
+    pub(crate) fn read_or_create_secret(&self, path: &Path) -> Result<[u8; 32]> {
+        Ok(self.vault.lock().unwrap().read_or_create(path)?)
+    }
+
+    pub(crate) fn write_secret(&self, path: &Path, secret: &[u8; 32]) -> Result<()> {
+        Ok(self.vault.lock().unwrap().write(path, secret)?)
+    }
+
+    /// Whether this node's keys are encrypted.
+    pub fn locked(&self) -> bool {
+        self.vault.lock().unwrap().locked()
+    }
+
+    /// Set, change (`new`) or remove (`None`) the passphrase. If there is
+    /// one, `current` must match it: someone with the phone unlocked
+    /// shouldn't be able to change it. Errors as [`Mobile::start_unlocked`].
+    pub fn set_passphrase(&self, current: Option<&str>, new: Option<&str>) -> Result<()> {
+        let mut vault = self.vault.lock().unwrap();
+        if vault.locked() {
+            match Vault::open(&self.home, current) {
+                Ok(_) => {}
+                Err(VaultError::NeedsPassphrase | VaultError::WrongPassphrase) => {
+                    bail!("WRONG_PASSPHRASE: that isn't the current passphrase")
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        *vault = match new {
+            Some(p) => vault.set_passphrase(p)?,
+            None => vault.remove_passphrase()?,
+        };
+        Ok(())
+    }
 }
 
 #[cfg(test)]

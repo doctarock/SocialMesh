@@ -126,6 +126,7 @@ internal object Ui {
     fun medium(m: String): String = when (m) {
         "ble" -> "Bluetooth"
         "tcp" -> "Wi-Fi"
+        "wifi" -> "Wi-Fi Direct"
         else -> m
     }
 }

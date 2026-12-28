@@ -35,10 +35,7 @@ fn load_key(m: &Mobile, name: &str) -> Result<Keypair> {
     if !valid_name(name) {
         bail!("bad site key name");
     }
-    let text = std::fs::read_to_string(key_dir(m).join(format!("{name}.key")))?;
-    let raw = hex::decode(text.trim())?;
-    let seed: [u8; 32] = raw.try_into().map_err(|_| anyhow::anyhow!("site key has the wrong length"))?;
-    Ok(Keypair::from_seed(&seed))
+    Ok(Keypair::from_seed(&m.read_secret(&key_dir(m).join(format!("{name}.key")))?))
 }
 
 /// A fresh key, named after the title (unique on this device).
@@ -55,7 +52,7 @@ fn new_key(m: &Mobile, title: &str) -> Result<(String, Keypair)> {
         n += 1;
     }
     let k = Keypair::generate();
-    std::fs::write(key_dir(m).join(format!("{name}.key")), hex::encode(k.seed()))?;
+    m.write_secret(&key_dir(m).join(format!("{name}.key")), &k.seed())?;
     Ok((name, k))
 }
 

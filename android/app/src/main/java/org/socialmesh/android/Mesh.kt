@@ -28,6 +28,8 @@ object Mesh {
     private val lock = ReentrantReadWriteLock()
     @Volatile private var handle = 0L
     private var driver: BleDriver? = null
+    private var wifi: WifiDirect? = null
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var multicast: WifiManager.MulticastLock? = null
     private var watcher: Thread? = null
     @Volatile private var watching = false
@@ -36,12 +38,30 @@ object Mesh {
 
     val running: Boolean get() = handle != 0L
 
+    /** Set by the unlock dialog just before starting; cleared once used. */
+    @Volatile var passphrase: String? = null
+
+    fun home(context: Context): File = File(context.applicationContext.filesDir, "mesh")
+
+    /** The keys are encrypted and the node isn't running: starting needs the passphrase. */
+    fun needsPassphrase(context: Context): Boolean = !running && Native.isLocked(home(context).absolutePath)
+
+    fun isEncrypted(): Boolean = call { Native.isEncrypted(it) } ?: false
+
+    /** Set/change/remove; slow (about a second): call off the main thread. Throws on a wrong current passphrase. */
+    fun setPassphrase(current: String?, new: String?) {
+        call { Native.setPassphrase(it, current, new) } ?: throw RuntimeException("Start SocialMesh first")
+    }
+
     /** Start the node if it isn't running. Blocks: call it off the main thread. Throws if the node can't start. */
     @Synchronized
     fun start(context: Context) {
         if (handle != 0L) return
         val app = context.applicationContext
-        handle = Native.start(File(app.filesDir, "mesh").absolutePath, true, true)
+        // The passphrase is used once and forgotten: a restart asks again.
+        val p = passphrase
+        passphrase = null
+        handle = Native.start(home(app).absolutePath, true, true, p)
         // Android drops LAN broadcasts (LAN discovery) unless an app holds this.
         multicast = try {
             app.getSystemService(WifiManager::class.java)?.createMulticastLock("socialmesh")?.apply {
@@ -58,6 +78,7 @@ object Mesh {
         watcher = Thread(::watch, "mesh-events").also { it.start() }
         Modem.attach(app)
         Radios.start(app, ::radiosChanged)
+        if (WifiDirect.wanted(app)) startWifiDirect(app)
         say("Started")
         say(radioLine())
         Modem.evaluate()
@@ -69,6 +90,8 @@ object Mesh {
         val h = handle
         if (h == 0L) return
         watching = false
+        wifi?.let { w -> main.post { w.stop() } }
+        wifi = null
         Radios.stop()
         Modem.shutdown()
         driver?.stop()
@@ -105,9 +128,80 @@ object Mesh {
         Modem.radiosChanged()
     }
 
+    // ---- Wi-Fi Direct ----------------------------------------------------------------
+
+    val wifiDirect: Boolean get() = wifi != null
+
+    /** Turn Wi-Fi Direct on or off, remembered for next time. */
+    @Synchronized
+    fun setWifiDirect(context: Context, on: Boolean) {
+        val app = context.applicationContext
+        WifiDirect.setWanted(app, on)
+        if (!running) return
+        if (on && wifi == null) {
+            startWifiDirect(app)
+        } else if (!on) {
+            wifi?.let { w -> main.post { w.stop() } }
+            wifi = null
+        }
+    }
+
+    private fun startWifiDirect(app: Context) {
+        if (!WifiDirect.allowed(app)) {
+            say("Wi-Fi Direct needs permission to find nearby devices")
+            return
+        }
+        val w = WifiDirect(app, ::say)
+        wifi = w
+        main.post { w.start() }
+    }
+
+    fun wifiListen(address: String): String? = call { Native.wifiListen(it, address) }
+
+    fun wifiStop() {
+        call { Native.wifiStop(it) }
+    }
+
+    fun wifiPeer(address: String) {
+        call { Native.wifiPeer(it, address) }
+    }
+
     fun publish(text: String): String? = call { Native.publish(it, text) }
 
     fun feedJson(limit: Int): String? = call { Native.feedJson(it, limit) }
+
+    /** Post or reply; null if the node isn't running. Throws with the reason it was refused. */
+    fun post(text: String, parent: String?, anonymous: Boolean, photos: ByteArray?, outside: Boolean = false): String? =
+        call { Native.post(it, text, parent, anonymous, photos, outside) }
+
+    fun communitiesJson(): String? = call { Native.communitiesJson(it) }
+
+    fun communityThreads(address: String, limit: Int, all: Boolean): String? = call { Native.communityThreads(it, address, limit, all) }
+
+    fun followCommunity(address: String, on: Boolean) = call { Native.followCommunity(it, address, on) }
+
+    fun newCommunity(name: String, about: String): String? = call { Native.newCommunity(it, name, about) }
+
+    fun startThread(address: String, title: String, text: String, anonymous: Boolean, photos: ByteArray?, outside: Boolean): String? =
+        call { Native.startThread(it, address, title, text, anonymous, photos, outside) }
+
+    fun withdraw(id: String) = call { Native.withdraw(it, id) }
+
+    fun outsideJson(): String? = call { Native.outsideJson(it) }
+
+    fun setOutside(agreed: Boolean, byDefault: Boolean, name: String) = call { Native.setOutside(it, agreed, byDefault, name) }
+
+    fun thread(id: String): String? = call { Native.thread(it, id) }
+
+    fun photo(id: String, index: Int): ByteArray? = call { Native.photo(it, id, index) }
+
+    fun mute(author: String, on: Boolean) = call { Native.mute(it, author, on) }
+
+    fun setHideOwnerless(on: Boolean) = call { Native.setHideOwnerless(it, on) }
+
+    fun filtersJson(): String? = call { Native.filtersJson(it) }
+
+    fun anonymousInThread(id: String): String? = call { Native.anonymousInThread(it, id) }
 
     /** Live links, "peer medium" per line. */
     fun links(): String? = call { Native.links(it) }
@@ -204,6 +298,8 @@ object Mesh {
     private fun watch() {
         while (watching) {
             val line = call { Native.nextEvent(it, 500) } ?: continue
+            // A new link key: Wi-Fi Direct changes its advert and group with it, as Bluetooth does.
+            if (line.startsWith("New link key")) wifi?.let { w -> main.post { w.rotate() } }
             say(line)
         }
     }

@@ -10,7 +10,17 @@ object Native {
     }
 
     /** Open or create the node in [home] and start it. Throws on failure. */
-    @JvmStatic external fun start(home: String, beacon: Boolean, lan: Boolean): Long
+    /** [passphrase]: if the keys are encrypted. Throws `LOCKED…` / `WRONG_PASSPHRASE…` when it's needed or wrong. */
+    @JvmStatic external fun start(home: String, beacon: Boolean, lan: Boolean, passphrase: String?): Long
+
+    /** Whether the keys in [home] are encrypted (asked before starting). */
+    @JvmStatic external fun isLocked(home: String): Boolean
+
+    /** Whether the running node's keys are encrypted. */
+    @JvmStatic external fun isEncrypted(handle: Long): Boolean
+
+    /** Set, change, or ([new] null) remove the passphrase; [current] must match one that's set. Throws. */
+    @JvmStatic external fun setPassphrase(handle: Long, current: String?, new: String?)
 
     @JvmStatic external fun stop(handle: Long)
 
@@ -102,4 +112,76 @@ object Native {
         files: ByteArray,
         keepMetadata: Boolean,
     ): String?
+
+    /**
+     * Post, or reply to [parent] (null: a new thread). [anonymous]: no name on a new post; on a
+     * reply, this person's key for that thread only. [photos]: JPEG/PNG packed like publishSite's
+     * files, or null. [outside]: also send a signed reply back where the post it answers came
+     * from. Returns the post's ID; throws, with a message starting "NOT_AGREED" if the person
+     * hasn't agreed to that yet.
+     */
+    @JvmStatic external fun post(
+        handle: Long,
+        text: String,
+        parent: String?,
+        anonymous: Boolean,
+        photos: ByteArray?,
+        outside: Boolean,
+    ): String?
+
+    /** [{address, short, name, about, threads, followed, mine, host, outlet}]; the last two may be null. */
+    @JvmStatic external fun communitiesJson(handle: Long): String?
+
+    /** A community's newest threads, as the feed gives posts. */
+    @JvmStatic external fun communityThreads(handle: Long, address: String, limit: Int, all: Boolean): String?
+
+    @JvmStatic external fun followCommunity(handle: Long, address: String, on: Boolean)
+
+    /** Start a community. Returns its address; throws. */
+    @JvmStatic external fun newCommunity(handle: Long, name: String, about: String): String?
+
+    /** Start a thread in a community; [anonymous], [photos] and [outside] as for [post]. */
+    @JvmStatic external fun startThread(
+        handle: Long,
+        address: String,
+        title: String,
+        text: String,
+        anonymous: Boolean,
+        photos: ByteArray?,
+        outside: Boolean,
+    ): String?
+
+    /** Ask for a post sent outside to be deleted there. Throws. */
+    @JvmStatic external fun withdraw(handle: Long, id: String)
+
+    /** {"agreed", "by_default", "name", "notice"}: whether replies leave SocialMesh. */
+    @JvmStatic external fun outsideJson(handle: Long): String?
+
+    @JvmStatic external fun setOutside(handle: Long, agreed: Boolean, byDefault: Boolean, name: String)
+
+    /** {"anonymous_as", "posts": [post with "depth", or {"id","depth","muted":true}]}. */
+    @JvmStatic external fun thread(handle: Long, id: String): String?
+
+    /** A post's photo, or null while it hasn't arrived (it's then queued to download). */
+    @JvmStatic external fun photo(handle: Long, id: String, index: Int): ByteArray?
+
+    /** Mute or unmute an author, by the feed's "author_id". */
+    @JvmStatic external fun mute(handle: Long, author: String, on: Boolean)
+
+    @JvmStatic external fun setHideOwnerless(handle: Long, on: Boolean)
+
+    /** {"hide_ownerless": bool, "muted": [author id hex]}. */
+    @JvmStatic external fun filtersJson(handle: Long): String?
+
+    /** The short ID this person's anonymous replies in [id]'s thread show. */
+    @JvmStatic external fun anonymousInThread(handle: Long, id: String): String?
+
+    /** In a Wi-Fi Direct group with address [local]: accept links there. Returns the address bound; throws. */
+    @JvmStatic external fun wifiListen(handle: Long, local: String): String?
+
+    /** The Wi-Fi Direct group is gone: stop listening. */
+    @JvmStatic external fun wifiStop(handle: Long)
+
+    /** The group owner is at [address]: link to it (repeat every minute or so while in the group). */
+    @JvmStatic external fun wifiPeer(handle: Long, address: String)
 }

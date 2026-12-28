@@ -13,9 +13,11 @@ use mesh_transport_tcp::{TcpTransport, DEFAULT_PORT};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use mesh_crypto::vault::{self, Vault, VaultError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+mod community;
 mod site;
 
 #[derive(Parser)]
@@ -147,6 +149,22 @@ enum Cmd {
         /// public from a relay and nearby peers can't tell this device wrote it.
         #[arg(long)]
         private_route: bool,
+        /// Keep this reply on the mesh. Otherwise a signed reply to a post
+        /// copied from another network goes back there too, once you've agreed
+        /// to that (`mesh outside on`).
+        #[arg(long)]
+        mesh_only: bool,
+    },
+    /// Communities: named places for titled threads, some copied from other
+    /// networks by a bridge.
+    Community {
+        #[command(subcommand)]
+        cmd: community::CommunityCmd,
+    },
+    /// What leaves the mesh, through bridges to other networks.
+    Outside {
+        #[command(subcommand)]
+        cmd: community::OutsideCmd,
     },
     /// Queue an object's attachments for download. A running `mesh run` fetches
     /// them from connected peers.
@@ -231,6 +249,12 @@ enum AudioCmd {
 #[derive(Subcommand)]
 enum IdentityCmd {
     Show,
+    /// Set or change a passphrase: encrypts this home's keys (identity,
+    /// anonymous, link and site keys). Every later command asks for it, or
+    /// reads MESH_PASSPHRASE. If it's forgotten, the keys are gone.
+    Lock,
+    /// Remove the passphrase: keys are stored unencrypted again.
+    Unlock,
 }
 
 #[derive(Subcommand)]
@@ -255,6 +279,7 @@ async fn main() -> Result<()> {
         .init();
     let cli = Cli::parse();
     let home = cli.home.unwrap_or_else(default_home);
+    let _ = HOME.set(home.clone());
 
     match cli.cmd {
         Cmd::Init => init(&home),
@@ -269,6 +294,17 @@ async fn main() -> Result<()> {
                 println!("Link key:   rotating (a fresh one each run, daily and on network change)");
             }
             println!("Home:       {}", home.display());
+            println!("Keys:       {}", if Vault::is_locked(&home) { "encrypted (passphrase)" } else { "not encrypted; `mesh identity lock` sets a passphrase" });
+            Ok(())
+        }
+        Cmd::Identity { cmd: IdentityCmd::Lock } => lock(&home),
+        Cmd::Identity { cmd: IdentityCmd::Unlock } => {
+            if !Vault::is_locked(&home) {
+                println!("Keys here aren't encrypted.");
+                return Ok(());
+            }
+            vault()?.remove_passphrase()?;
+            println!("Passphrase removed: keys in {} are stored unencrypted again.", home.display());
             Ok(())
         }
         Cmd::Run { listen, no_relay, no_beacon, no_lan, cover_mib_per_hour, cache_mib, stable_link_key } => {
@@ -331,34 +367,41 @@ async fn main() -> Result<()> {
                 save_direct(&store, &create(c, Author::Signed(&k))?)
             }
         }
-        Cmd::Reply { parent, text, anonymous, ownerless, attach, keep_metadata, private_route } => {
+        Cmd::Reply { parent, text, anonymous, ownerless, attach, keep_metadata, private_route, mesh_only } => {
             let k = load_identity(&home)?;
             let store = Store::open(&home)?;
             let parent_id = store.resolve(&parent)?;
-            let root = thread_root(&store, parent_id)?;
+            let parent_id = mesh_forum::current(&store, &parent_id)?;
             let c = attach_files(&store, Content::post(text).reply_to(parent_id), &attach, anonymous || ownerless || private_route, keep_metadata)?;
             if ownerless {
                 save_private(&store, &create(coarsen(c), Author::Ownerless)?)
             } else if anonymous {
-                let tk = Keypair::derive_thread_key(&load_anon_secret(&home)?, &root);
+                let tk = Keypair::derive_thread_key(&load_anon_secret(&home)?, &mesh_forum::thread_scope(&store, &parent_id)?);
                 println!("Replying as Anonymous {}", tk.public().id().short());
                 save_private(&store, &create(coarsen(c), Author::Signed(&tk))?)
-            } else if private_route {
-                save_private(&store, &create(coarsen(c), Author::Signed(&k))?)
             } else {
-                save_direct(&store, &create(c, Author::Signed(&k))?)
+                let obj = if private_route {
+                    let obj = create(coarsen(c), Author::Signed(&k))?;
+                    save_private(&store, &obj)?;
+                    obj
+                } else {
+                    let obj = create(c, Author::Signed(&k))?;
+                    save_direct(&store, &obj)?;
+                    obj
+                };
+                community::reply_out(&home, &store, &k, &obj, private_route, mesh_only)
             }
         }
         Cmd::Feed { limit } => {
             let store = Store::open(&home)?;
             let me = load_identity(&home)?.public().id();
-            let roots = store.roots(limit)?;
+            let roots = mesh_forum::feed(&store, &mesh_forum::followed(&home), limit)?;
             if roots.is_empty() {
                 println!("(nothing yet: publish something, or `mesh peer add` and `mesh run`)");
             }
             for o in roots {
                 print_object(&o, me, None, Some(&store));
-                let n = store.count_children(&o.id())?;
+                let n = mesh_forum::replies(&store, &o.id())?.len();
                 if n > 0 {
                     println!("  ↳ {n} repl{}  (mesh object show {})", if n == 1 { "y" } else { "ies" }, o.id().short());
                 }
@@ -369,7 +412,7 @@ async fn main() -> Result<()> {
         Cmd::Object { cmd: ObjectCmd::Show { id } } => {
             let store = Store::open(&home)?;
             let me = load_identity(&home)?.public().id();
-            let id = store.resolve(&id)?;
+            let id = mesh_forum::current(&store, &store.resolve(&id)?)?;
             let o = store.get(&id)?.context("object not stored locally")?;
             println!("id:      {}", o.id());
             println!("kind:    {}", o.object().kind);
@@ -449,6 +492,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Audio { cmd } => audio(&home, cmd),
         Cmd::Site { cmd } => site::run(&home, cmd),
+        Cmd::Community { cmd } => community::run(&home, cmd),
+        Cmd::Outside { cmd } => community::outside(&home, cmd),
         Cmd::Import { file } => {
             let store = Store::open(&home)?;
             let mut f = std::io::BufReader::new(fs::File::open(&file)?);
@@ -568,20 +613,77 @@ fn init(home: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_secret(path: &Path, secret: &[u8; 32]) -> Result<()> {
-    fs::write(path, hex::encode(secret))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+static VAULT: OnceLock<Vault> = OnceLock::new();
+
+/// This home's keys, asking for the passphrase (once) if they're encrypted:
+/// from MESH_PASSPHRASE, or typed at the terminal without echo.
+fn vault() -> Result<&'static Vault> {
+    if let Some(v) = VAULT.get() {
+        return Ok(v);
     }
-    Ok(())
+    let home = HOME.get().context("no home folder")?;
+    let v = match Vault::open(home, None) {
+        Err(VaultError::NeedsPassphrase) => {
+            if let Ok(p) = std::env::var("MESH_PASSPHRASE") {
+                Vault::open(home, Some(&p))?
+            } else if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                // No one to ask (a service, a script): say so rather than wait.
+                bail!("the keys in {} are encrypted: set MESH_PASSPHRASE, or run this in a terminal", home.display());
+            } else {
+                let mut tries = 0;
+                loop {
+                    let p = rpassword::prompt_password(format!("Passphrase for {}: ", home.display()))?;
+                    match Vault::open(home, Some(&p)) {
+                        Err(VaultError::WrongPassphrase) if tries < 2 => {
+                            tries += 1;
+                            eprintln!("Wrong passphrase.");
+                        }
+                        r => break r?,
+                    }
+                }
+            }
+        }
+        r => r?,
+    };
+    Ok(VAULT.get_or_init(|| v))
+}
+
+fn write_secret(path: &Path, secret: &[u8; 32]) -> Result<()> {
+    Ok(vault()?.write(path, secret)?)
 }
 
 fn read_secret(path: &Path) -> Result<[u8; 32]> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let raw = hex::decode(text.trim()).context("secret file is not hex")?;
-    raw.try_into().map_err(|_| anyhow::anyhow!("secret file has wrong length"))
+    Ok(vault()?.read(path)?)
+}
+
+/// `mesh identity lock`: set or change the passphrase.
+fn lock(home: &Path) -> Result<()> {
+    let current = vault()?;
+    if current.secret_files().is_empty() {
+        bail!("no keys in {} yet — run `mesh init` first", home.display());
+    }
+    eprintln!("The passphrase encrypts your keys on this device. If you forget it, your identity and");
+    eprintln!("site keys can't be recovered. It isn't sent anywhere.");
+    // MESH_NEW_PASSPHRASE: for scripts (it ends up in the environment, so type it when you can).
+    let p = match std::env::var("MESH_NEW_PASSPHRASE") {
+        Ok(p) => p,
+        Err(_) => {
+            let p = rpassword::prompt_password("New passphrase: ")?;
+            if rpassword::prompt_password("Again: ")? != p {
+                bail!("the two didn't match; nothing changed");
+            }
+            p
+        }
+    };
+    if p.chars().count() < vault::MIN_PASSPHRASE {
+        bail!("a passphrase must be at least {} characters", vault::MIN_PASSPHRASE);
+    }
+    let changed = current.secret_files().len();
+    current.set_passphrase(&p)?;
+    println!("Encrypted {changed} key file(s) in {}.", home.display());
+    println!("Note: copies written before now may survive on the disk until overwritten.");
+    Ok(())
 }
 
 fn load_identity(home: &Path) -> Result<Keypair> {
@@ -611,17 +713,6 @@ fn load_anon_secret(home: &Path) -> Result<[u8; 32]> {
         write_secret(&path, &mesh_crypto::random_bytes::<32>())?;
     }
     read_secret(&path)
-}
-
-/// Walk parents to find the thread root (bounded, and tolerant of missing ancestors).
-fn thread_root(store: &Store, mut id: Digest) -> Result<Digest> {
-    for _ in 0..256 {
-        match store.get(&id)?.and_then(|o| o.object().parent) {
-            Some(p) => id = p,
-            None => break,
-        }
-    }
-    Ok(id)
 }
 
 /// Run a node. `rotate`: fresh link key each run, daily and on network change;
@@ -818,8 +909,21 @@ fn author_label(o: &VerifiedObject, me: Digest) -> String {
 
 fn print_object(o: &VerifiedObject, me: Digest, indent: Option<usize>, store: Option<&Store>) {
     let pad = "  ".repeat(indent.unwrap_or(0));
-    println!("{pad}{}  ·  {}  ·  {}", author_label(o, me), o.id().short(), when(o.object().created_ms));
-    for line in o.object().body.lines() {
+    let shown = mesh_forum::shown(o);
+    match &shown.copied {
+        Some(c) => println!(
+            "{pad}{}, copied by bridge {}  ·  {}  ·  {}",
+            c.author,
+            author_label(o, me),
+            o.id().short(),
+            when(c.published)
+        ),
+        None => println!("{pad}{}  ·  {}  ·  {}", author_label(o, me), o.id().short(), when(o.object().created_ms)),
+    }
+    if let Some(t) = &shown.title {
+        println!("{pad}  # {t}");
+    }
+    for line in shown.text.lines() {
         println!("{pad}  {line}");
     }
     for (i, a) in o.object().attachments.iter().enumerate() {
@@ -827,16 +931,28 @@ fn print_object(o: &VerifiedObject, me: Digest, indent: Option<usize>, store: Op
         let state = state.map(|s| format!(", {s}")).unwrap_or_default();
         println!("{pad}  [attachment {}: {}, {}{state}]", i + 1, a.media_type, human_size(a.size));
     }
+    if let Some(c) = &shown.copied {
+        println!("{pad}  <{}>", c.source);
+    }
 }
 
 fn print_replies(store: &Store, id: &Digest, me: Digest, depth: usize) -> Result<()> {
     if depth > 32 {
         return Ok(());
     }
-    for c in store.children(id)? {
+    for item in mesh_forum::replies(store, id)? {
         println!();
-        print_object(&c, me, Some(depth), Some(store));
-        print_replies(store, &c.id(), me, depth + 1)?;
+        let id = match item {
+            mesh_forum::Item::Post(c) => {
+                print_object(&c, me, Some(depth), Some(store));
+                c.id()
+            }
+            mesh_forum::Item::Removed(id) => {
+                println!("{}[removed where it came from]", "  ".repeat(depth));
+                id
+            }
+        };
+        print_replies(store, &id, me, depth + 1)?;
     }
     Ok(())
 }

@@ -1,13 +1,13 @@
 # SocialMesh
 A decentralized messaging and social network protocol
 
-> **Experimental proof of concept, not independently security-reviewed.** Keys are stored unencrypted on disk. Don't rely on it where your safety depends on it.
+> **Experimental proof of concept, not independently security-reviewed.** Keys are stored unencrypted unless you set a passphrase (`mesh identity lock`). Don't rely on it where your safety depends on it.
 >
 > **Status:** v0.3 reference implementation in Rust (MIT). All six milestones work, including attachments (sealed, fetched from several peers at once, verified per chunk; anonymous files travel the anonymity route). Phones sync over Bluetooth, Wi-Fi and saved hosts, and fall back to sound when there's neither radio; sites (web pages with no server) pass around like posts, and apps (polls, petitions) run on them with no network. Changes: [CHANGELOG.md](CHANGELOG.md).
 > Anonymous posts use stem/fluff routing so peers cannot tell who wrote them: [docs/ORIGIN-PRIVACY.md](docs/ORIGIN-PRIVACY.md).
 > All peer connections are encrypted (Noise, forward-secret); link observers still see who you connect to and when.
 > Not yet safe against state-level surveillance. Read [THREAT-MODEL.md](THREAT-MODEL.md).
-> Wire format: [SPEC.md](SPEC.md). Bluetooth / NFC / Wi-Fi Direct / audio roadmap: [docs/TRANSPORTS.md](docs/TRANSPORTS.md).
+> Wire format: [SPEC.md](SPEC.md). Bluetooth / NFC / Wi-Fi Direct / audio roadmap: [docs/TRANSPORTS.md](docs/TRANSPORTS.md). Communities and the fediverse bridge: [docs/FEDIVERSE-BRIDGE.md](docs/FEDIVERSE-BRIDGE.md).
 
 ## Quickstart
 
@@ -16,6 +16,7 @@ cargo build --release          # binary: target/release/mesh
 
 mesh init                      # create a local identity (no account, no email, no phone)
 mesh run                       # listen on :7842 and find nodes on your LAN automatically
+mesh identity lock             # optional: encrypt your keys under a passphrase
 ```
 
 Your posting identity never goes on the wire. Peers see a separate **link key** that `mesh run`
@@ -94,6 +95,27 @@ mesh site publish ./my-site --key pamphlet --title "Local water plan"
 mesh site list                                           # sites you hold, newest version of each
 mesh site view 27B5                                      # opens a safe local viewer for your browser
 mesh export stick.bundle                                 # posts, photos and sites, for a USB stick
+```
+
+Communities: named places for threads with titles. Anyone can post; the key holder can describe the
+place and suggest threads to hide, nothing more ([SPEC.md §13](SPEC.md)).
+
+```sh
+mesh community new water --name "Water plan" --about "Be kind"
+mesh community post "Water plan" --title "Meeting?" "Thursday, 7pm"
+mesh community list
+mesh community follow "Water plan"                       # its threads show in `mesh feed`
+```
+
+Some communities are copied from PieFed, Lemmy and other "fediverse" forums by a
+[bridge](apps/mesh-bridge-activitypub/README.md). Signed replies to them go back there too, once you've agreed to
+that; anonymous ones never do.
+
+```sh
+mesh outside on --name "Sam"                             # says what it means first
+mesh reply <id> "Goes to both"
+mesh reply --mesh-only <id> "Stays here"
+mesh outside withdraw <id>                               # ask for it to be deleted there
 ```
 
 Bluetooth LE: phones in range find each other and link up by themselves, with no identity in the

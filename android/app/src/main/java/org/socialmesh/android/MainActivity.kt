@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -35,8 +37,7 @@ class MainActivity : Activity() {
     private lateinit var who: TextView
     private lateinit var linked: TextView
     private lateinit var toggle: Button
-    private lateinit var input: EditText
-    private lateinit var post: Button
+    private lateinit var composer: Composer
     private lateinit var feed: LinearLayout
     private lateinit var log: TextView
     private lateinit var logToggle: TextView
@@ -75,34 +76,9 @@ class MainActivity : Activity() {
         }
         column.addView(status)
 
-        // Write.
-        input = EditText(this).apply {
-            hint = "Write a post"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            minLines = 2
-            maxLines = 8
-            gravity = Gravity.TOP or Gravity.START
-        }
-        post = Button(this).apply {
-            text = "Post"
-            setOnClickListener { publish() }
-        }
-        val compose = Ui.card(this).apply {
-            addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(
-                LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(
-                        Ui.note(this@MainActivity, "Signed by you. It reaches people as you meet them."),
-                        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
-                    )
-                    addView(post)
-                },
-                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT),
-            )
-        }
-        column.addView(compose)
+        // Write: text, photos, with your name or without.
+        composer = Composer(this) { refreshFeed() }
+        column.addView(composer.view)
 
         // Share.
         column.addView(Ui.heading(this, "Share"))
@@ -114,7 +90,11 @@ class MainActivity : Activity() {
             text = "Hosts"
             setOnClickListener { startActivity(Intent(this@MainActivity, HostsActivity::class.java)) }
         }
-        column.addView(Ui.row(this, sites, hosts))
+        val communities = Button(this).apply {
+            text = "Communities"
+            setOnClickListener { startActivity(Intent(this@MainActivity, CommunitiesActivity::class.java)) }
+        }
+        column.addView(Ui.row(this, communities, sites, hosts))
 
         // Sound: one post now, listening while this screen shows, or the modem.
         column.addView(Ui.heading(this, "Sound"))
@@ -306,7 +286,8 @@ class MainActivity : Activity() {
         } else {
             p += Manifest.permission.ACCESS_FINE_LOCATION
         }
-        return p
+        if (WifiDirect.wanted(this)) p += WifiDirect.permissions()
+        return p.distinct()
     }
 
     private fun requestPermissionsThenStart() {
@@ -337,7 +318,13 @@ class MainActivity : Activity() {
         }
         if (requestCode != REQ_PERMISSIONS) return
         // Without Bluetooth the node still runs: Wi-Fi, hosts and sound work without it.
-        if (Mesh.running) Radios.update() else startNode()
+        if (Mesh.running) {
+            Radios.update()
+            // Granted just now: start Wi-Fi Direct if it was waiting for that.
+            if (WifiDirect.wanted(this) && !Mesh.wifiDirect && WifiDirect.allowed(this)) Mesh.setWifiDirect(this, true)
+        } else {
+            startNode()
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -345,12 +332,136 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_ENABLE) Radios.update()
+        if (requestCode == Composer.REQ_PHOTOS && resultCode == RESULT_OK) composer.onPhotosPicked(data)
     }
 
     private fun startNode() {
         if (Mesh.running) return
+        if (Mesh.needsPassphrase(this) && Mesh.passphrase == null) {
+            askToUnlock(null)
+            return
+        }
         linked.text = "Starting…"
         startForegroundService(MeshService.startIntent(this))
+    }
+
+    // ---- passphrase ---------------------------------------------------------------
+
+    private fun passwordField(hint: String): EditText = EditText(this).apply {
+        this.hint = hint
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        isSingleLine = true
+    }
+
+    private fun fields(vararg views: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val p = Ui.dp(this@MainActivity, 20)
+        setPadding(p, Ui.dp(this@MainActivity, 8), p, 0)
+        for (v in views) addView(v)
+    }
+
+    /** The keys are encrypted: ask for the passphrase, then start. */
+    private fun askToUnlock(error: String?) {
+        val field = passwordField("Passphrase")
+        AlertDialog.Builder(this)
+            .setTitle("Unlock SocialMesh")
+            .setMessage(error ?: "Your keys on this phone are encrypted. Enter your passphrase to start.")
+            .setView(fields(field))
+            .setPositiveButton("Unlock") { _, _ ->
+                Mesh.passphrase = field.text.toString()
+                linked.text = "Unlocking…"
+                startForegroundService(MeshService.startIntent(this))
+            }
+            .setNegativeButton("Not now") { _, _ -> showState() }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** Set, change or remove the passphrase. */
+    private fun passphraseSettings() {
+        if (!Mesh.running) {
+            say("Start SocialMesh first.")
+            return
+        }
+        val encrypted = Mesh.isEncrypted()
+        val current = passwordField("Current passphrase")
+        val new = passwordField(if (encrypted) "New passphrase" else "Passphrase (8 characters or more)")
+        val again = passwordField("Again")
+        val explain = "Your keys (who you are, your anonymous replies, your sites) are stored on this phone. " +
+            "With a passphrase they're encrypted: someone who takes the phone can't use them without it. " +
+            "SocialMesh asks for it each time it starts.\n\nIf you forget it, your keys can't be recovered."
+        val b = AlertDialog.Builder(this)
+            .setTitle(if (encrypted) "Change passphrase" else "Set a passphrase")
+            .setMessage(explain)
+            .setView(if (encrypted) fields(current, new, again) else fields(new, again))
+            .setPositiveButton(if (encrypted) "Change" else "Set") { _, _ ->
+                val n = new.text.toString()
+                when {
+                    n != again.text.toString() -> say("The two didn't match; nothing changed.")
+                    n.length < 8 -> say("A passphrase needs 8 characters or more.")
+                    else -> applyPassphrase(if (encrypted) current.text.toString() else null, n)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+        if (encrypted) {
+            b.setNeutralButton("Remove") { _, _ -> applyPassphrase(current.text.toString(), null) }
+        }
+        b.show()
+    }
+
+    private fun applyPassphrase(current: String?, new: String?) {
+        say(if (new == null) "Removing the passphrase…" else "Encrypting your keys…")
+        Thread {
+            val error = try {
+                Mesh.setPassphrase(current, new)
+                null
+            } catch (e: RuntimeException) {
+                e.message ?: "failed"
+            }
+            runOnUiThread {
+                when {
+                    error == null && new == null -> say("Passphrase removed. Your keys are stored unencrypted.")
+                    error == null -> say("Passphrase set. Your keys are encrypted on this phone.")
+                    error.startsWith("WRONG_PASSPHRASE") -> say("That isn't the current passphrase; nothing changed.")
+                    else -> say("Couldn't change it: $error")
+                }
+            }
+        }.start()
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, MENU_PASSPHRASE, 0, "Passphrase…")
+        menu.add(0, MENU_HIDE_NAMELESS, 1, "Hide posts with no name").isCheckable = true
+        menu.add(0, MENU_MUTED, 2, "Muted people…")
+        menu.add(0, MENU_OUTSIDE, 3, "Replies outside SocialMesh…")
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        val hide = Mesh.filtersJson()?.let { org.json.JSONObject(it).optBoolean("hide_ownerless") } ?: false
+        menu.findItem(MENU_HIDE_NAMELESS)?.apply {
+            isChecked = hide
+            isEnabled = Mesh.running
+        }
+        menu.findItem(MENU_MUTED)?.isEnabled = Mesh.running
+        menu.findItem(MENU_OUTSIDE)?.isEnabled = Mesh.running
+        menu.findItem(MENU_WIFI_DIRECT)?.isChecked = WifiDirect.wanted(this)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            MENU_PASSPHRASE -> passphraseSettings()
+            MENU_HIDE_NAMELESS -> {
+                Mesh.setHideOwnerless(!item.isChecked)
+                refreshFeed()
+            }
+            MENU_MUTED -> PostViews.mutedList(this) { refreshFeed() }
+            MENU_OUTSIDE -> Outside.settings(this)
+            MENU_WIFI_DIRECT -> setWifiDirect(!item.isChecked)
+            else -> return super.onOptionsItemSelected(item)
+        }
+        return true
     }
 
     // ---- state ------------------------------------------------------------------
@@ -359,7 +470,7 @@ class MainActivity : Activity() {
         log.text = (line + "\n" + log.text).take(4000)
         when {
             line == "Started" || line == "Stopped" || line.startsWith("Could not start") -> showState()
-            line.startsWith("New post") -> refreshFeed()
+            line.startsWith("New post") || line.startsWith("New reply") || line.startsWith("New removal") || line.startsWith("Downloaded") -> refreshFeed()
             line.startsWith("New link key") -> showState()
             line.startsWith("Connected") || line.startsWith("Disconnected") -> showLinks()
             line.startsWith("Bluetooth ") || line.startsWith("Sound modem") || line.startsWith("Media volume") -> {
@@ -367,7 +478,11 @@ class MainActivity : Activity() {
                 maybeAskModemMic()
             }
         }
-        if (line.startsWith("Could not start")) say(line)
+        when {
+            line.contains("WRONG_PASSPHRASE") -> askToUnlock("That passphrase doesn't unlock SocialMesh. Try again.")
+            line.contains("LOCKED") -> askToUnlock(null)
+            line.startsWith("Could not start") -> say(line)
+        }
     }
 
     private fun showState() {
@@ -410,23 +525,15 @@ class MainActivity : Activity() {
         modem.text = if (Modem.on) "Modem: on" else "Modem: off"
     }
 
-    private fun publish() {
-        val text = input.text.toString().trim()
-        if (text.isEmpty()) {
-            input.error = "Write something first"
+    /** Wi-Fi Direct on or off; turning it on asks for its permission if needed. */
+    private fun setWifiDirect(on: Boolean) {
+        if (on && !WifiDirect.allowed(this)) {
+            WifiDirect.setWanted(this, true)
+            requestPermissions(WifiDirect.permissions().toTypedArray(), REQ_PERMISSIONS)
             return
         }
-        try {
-            if (Mesh.publish(text) == null) {
-                say("Start SocialMesh to post.")
-                return
-            }
-            input.setText("")
-            refreshFeed()
-            Toast.makeText(this, "Posted", Toast.LENGTH_SHORT).show()
-        } catch (e: RuntimeException) {
-            say("Post failed: ${e.message}")
-        }
+        Mesh.setWifiDirect(this, on)
+        if (!on) say("Wi-Fi Direct off. Phones nearby still link by Bluetooth.")
     }
 
     private fun refreshFeed() {
@@ -443,17 +550,8 @@ class MainActivity : Activity() {
         }
         for (i in 0 until posts.length()) {
             val p = posts.getJSONObject(i)
-            val author = when {
-                p.getBoolean("mine") -> "You"
-                p.isNull("author") -> "Anonymous"
-                else -> p.getString("author")
-            }
-            feed.addView(
-                Ui.card(this).apply {
-                    addView(Ui.note(this@MainActivity, "$author · ${Ui.ago(p.getLong("created_ms"))}"))
-                    addView(Ui.text(this@MainActivity, p.getString("body"), 16f).apply { setTextIsSelectable(true) })
-                },
-            )
+            val id = p.getString("id")
+            feed.addView(PostViews.card(this, p, onTap = { ThreadActivity.open(this, id) }, onChanged = { refreshFeed() }))
         }
     }
 
@@ -462,6 +560,11 @@ class MainActivity : Activity() {
         private const val REQ_ENABLE = 2
         private const val REQ_MIC = 3
         private const val REQ_MODEM_MIC = 4
+        private const val MENU_PASSPHRASE = 1
+        private const val MENU_HIDE_NAMELESS = 2
+        private const val MENU_MUTED = 3
+        private const val MENU_WIFI_DIRECT = 4
+        private const val MENU_OUTSIDE = 5
         private const val PLAY = "Play"
         private const val LISTEN = "Listen"
     }

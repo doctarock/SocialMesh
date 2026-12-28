@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+- **Communities** (SPEC.md §13): named places for threads with titles, with
+  replies as before. `mesh community …`; on Android, the Communities screen.
+  Followed ones show in the feed.
+- **Fediverse bridge** (`mesh-bridge`, docs/FEDIVERSE-BRIDGE.md): copies
+  communities from ActivityPub forums (PieFed, Lemmy) into the mesh, marked
+  as copies, with edits and removals passed on. Signed replies go back out
+  by default once you've agreed (`mesh outside`; on Android, asked the first
+  time); anonymous posts never do. Tried with PieFed 1.9 and Lemmy 0.19.22 on
+  a private network, not yet with a real community.
+- Copies from elsewhere are sent after everything written on the mesh, and
+  have a storage limit of their own.
+- **Passphrase for keys at rest** (SPEC.md §12.1): identity, anonymous,
+  link and site keys can be encrypted under a passphrase (Argon2id,
+  XChaCha20-Poly1305). `mesh identity lock` / `unlock`; other commands ask
+  for it or read `MESH_PASSPHRASE`. On Android, ⋮ → Passphrase…, with an
+  unlock prompt at start. An interrupted lock or unlock loses nothing.
+- Android: **threads and replies** (tap a post), **anonymous posts and
+  replies** (ownerless posts; per-thread keys for replies; both by the
+  private route), **photos** (up to four per post, scaled and stripped of
+  metadata), and **filters**: mute an author (long-press), hide posts with
+  no name.
+- Android: **Wi-Fi Direct** (SPEC.md §9.5). Phones nearby link over Wi-Fi
+  with no router and no prompts: one forms a group with a random name and
+  passphrase and the others join it. Adverts carry only a random token,
+  replaced with the link key; the node listens only on the group's address.
+  On unless turned off (⋮ → Wi-Fi Direct). Android shows the phone's Wi-Fi
+  Direct name to scanners nearby; see THREAT-MODEL.md.
+
 ## 0.3.0 (2026-11-18)
 
 Apps: sites with code that runs with no network, and phones that work

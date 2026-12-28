@@ -532,6 +532,39 @@ Whenever the node replaces its link key (§5.0) the radio MUST switch to a
 new random address and the advert MUST get a new token, so an observer
 can't link the old key to the new one by address.
 
+### 9.5 Wi-Fi Direct
+
+Phones nearby also link over Wi-Fi Direct, with no access point. Once a
+group exists the link is TCP over the group's IP network, written
+`wifi:<ip>:<port>`, port 7844; the secure channel (§5.0) runs over it as
+on any medium.
+
+Nodes advertise by Wi-Fi Direct service discovery (DNS-SD), service type
+`_socialmesh._tcp`, with the advert in the instance name (a query for the
+service type returns it with no second query for a TXT record):
+
+```
+sm1_<token>                      not owning a group
+sm1_<token>_<name>_<passphrase>  owning one
+```
+
+- `sm1`: version 1; receivers MUST ignore other prefixes;
+- `token`: 12 random letters and digits, replaced with the link key (§9.4);
+- `name`, `passphrase`: the group's network name (`DIRECT-xy-…`, no `_`)
+  and passphrase (letters and digits), both random per group.
+
+The passphrase is public by design: it lets nodes join without a prompt;
+links are protected by the secure channel, not by Wi-Fi. The record MUST
+NOT contain anything that identifies the node or its user.
+
+A node not in a group joins a group it hears advertised. When two nodes
+hear each other and neither owns a group, the one with the smaller token
+(compared as strings) forms one. Two group owners hearing each other: the
+one with the larger token gives its group up and joins the other, if no
+one has joined it yet. The owner listens on its group address only (never
+on other networks because of Wi-Fi Direct); members dial it. A node
+closes its group whenever its link key changes.
+
 ## 10. Sites
 
 A site is a set of files (HTML, CSS, images, media) published as one object
@@ -705,3 +738,193 @@ route (§5.5) with coarse times, like anonymous posts. A person may choose
 to sign with their posting identity instead.
 
 Counts are advisory: anyone can make many keys.
+
+## 12. Local storage
+
+Not part of the wire protocol: how a node keeps its secrets on its own
+disk, so homes move between the desktop and phone apps.
+
+### 12.1 Secret files and the passphrase lock
+
+A home's secret files are `identity.key`, `anonymous.key`, `link.key`
+(when the link key is kept), `sites/<name>.key` and
+`community-keys/<name>.key`. Each holds one 32-byte
+secret, either **plain** (64 hex digits) or **encrypted**:
+
+```text
+locked1:<hex nonce, 24 bytes>:<hex ciphertext, 48 bytes>
+```
+
+XChaCha20-Poly1305 under the **home key** (32 random bytes), with associated data
+`socialmesh secret file <path relative to the home, / separated>`, so an
+encrypted file can't be swapped for another.
+
+A home is **locked** when it holds a file `lock`:
+
+```text
+socialmesh-lock 1
+argon2id m=<KiB> t=<passes> p=<lanes>
+salt <hex, 16 bytes>
+key <hex nonce, 24 bytes> <hex wrapped home key, 48 bytes>
+```
+
+The wrapped home key is the home key encrypted with XChaCha20-Poly1305
+under Argon2id(passphrase, salt) with those parameters, 32 bytes output
+(new locks: m = 65 536, t = 3, p = 1), associated data
+`socialmesh home key`; failing to unwrap it means a wrong passphrase.
+Passphrases are at least 8 characters.
+
+Locking makes a random home key, writes `lock`, then rewrites each secret
+file encrypted. Changing the passphrase rewrites only `lock`, wrapping the
+same home key with a fresh salt. Unlocking rewrites the files plain, then
+removes `lock`. Every write goes to a
+temporary file then renames, and readers accept both forms whatever the
+state, so an interrupted lock or unlock loses nothing and the next one
+finishes the job.
+
+## 13. Communities, and copies from other networks
+
+Two kinds of object make forums (`community`, `thread`). Four more let a
+**bridge** copy communities from elsewhere and send posts back. Rationale:
+docs/FEDIVERSE-BRIDGE.md.
+
+### 13.1 Bodies
+
+All have `body_type` = `application/vnd.socialmesh.forum` and a body of UTF-8
+text: header lines ending in LF, in the order given, then an empty line, then
+free text (which may be empty, and is empty where none is shown). Lines in
+square brackets are optional. As for sites, anything else makes the object
+invalid: receivers MUST NOT show or act on it, and MAY relay it.
+
+IDs are 66 lowercase hex characters. Numbers are decimal `u64` with no leading
+zeros. A URL is `http://` or `https://`, at most 2 048 printable ASCII
+characters, with no double quote, `<`, `>`, backslash or backtick. Names and titles are one line with no space at
+either end, no control characters, and none of U+200B, U+200E–F, U+2028–202E,
+U+2060–2069 or U+FEFF, which can hide or reorder text.
+
+All MUST be signed, except `thread`, which MAY be ownerless. Only `thread` MAY
+have attachments.
+
+### 13.2 Communities
+
+`kind` = `community`, no parent:
+
+```
+socialmesh-community 1
+version <u64>
+name <1–100 characters>
+[bridge <identity ID>]
+[origin <URL>]            present exactly when bridge is
+[replies out]             only with bridge
+
+<description, markdown>
+```
+
+It's signed by a **community key** made for it. Its address is that key's
+identity ID; text form `community:` and the 66 hex characters. The version
+shown is chosen as for sites (§10.3).
+
+A key holder MAY suggest threads to hide: `kind` = `community.hidden`, signed
+by the community key, no parent, newest version as above, IDs in ascending
+order:
+
+```
+socialmesh-hidden 1
+version <u64>
+hide <object ID>
+…
+
+```
+
+It's advice. Nodes still carry hidden threads, and a client SHOULD offer a way
+to show them.
+
+### 13.3 Threads
+
+`kind` = `thread`, no parent:
+
+```
+socialmesh-thread 1
+community <address>
+title <1–300 characters>
+
+<text, markdown>
+```
+
+Replies are ordinary `post` objects.
+
+### 13.4 Mirrors
+
+`kind` = `mirror`, signed by the bridge's identity. No parent for a post; for
+a comment, the parent is the object it replies to (a mirror, or a mesh post
+that was sent out):
+
+```
+socialmesh-mirror 1
+source <URL of the original>
+author <URL of its author>
+published <u64, ms>
+updated <u64, ms>
+community <address>
+[title <1–300 characters>]     posts only
+
+<text>
+```
+
+- A mirror belongs in a community only if the community's newest version names
+  its signer as `bridge`. A mirrored comment is shown only if signed by the
+  bridge that copied its parent or, under a mesh post, by a bridge that post's
+  author has given a permit (§13.5).
+- A client MUST show that it's a copy, and MUST NOT present the author as
+  having signed it. It MUST NOT load a URL from it unless the person asks.
+- **Versions.** Mirrors with the same signer and `source` are versions of one
+  copy. The newest by (`updated`, `created_ms`, object ID) is shown, and nodes
+  SHOULD drop the others. Replies to any version, by any bridge, are shown
+  together.
+- **Removal.** `kind` = `mirror.removed`, signed by the same bridge, no parent:
+
+  ```
+  socialmesh-removed 1
+  source <URL>
+
+  ```
+
+  It covers that signer's mirrors of `source` whose `created_ms` isn't later
+  than its own. Nodes SHOULD drop them, whichever arrives first. A later mirror
+  restores the copy.
+- A node remembers the IDs of mirrors it dropped and doesn't request them again.
+- Nodes SHOULD announce mirrors after everything written on the mesh, and
+  SHOULD limit the space they take (reference: a quarter of the cache budget, on
+  top of it, dropping the oldest first but not those answered here).
+
+### 13.5 Permits
+
+`kind` = `bridge.permit`, whose parent is a `post` or `thread`:
+
+```
+socialmesh-permit 1
+bridge <identity ID>
+community <address>
+[name <1–30 characters>]
+[withdraw yes]
+
+```
+
+- It counts only if signed by the parent's author. Of several naming the same
+  bridge, the newest by `created_ms` counts.
+- A bridge MUST NOT publish a mesh object elsewhere without a permit in force
+  that names it, and MUST NOT act on a permit or post still under embargo
+  (§5.5). `withdraw yes` asks it to delete what it published.
+- A client MUST NOT make a permit for an ownerless post or one signed with a
+  thread-scoped key (§1.4), and MUST NOT make any until the person has agreed,
+  knowing what it means. It MUST say, for each post, that it will go out.
+- For a post sent by the private route, the permit SHOULD take it too.
+- A client MAY make permits by default for replies, where the parent is a
+  mirror, or a post with a permit in force, in a community that says
+  `replies out`.
+
+### 13.6 Anonymous replies to mirrors
+
+In a mirrored thread, `root_thread_id` (§1.4) is `0x01 || BLAKE3(source)` of
+the thread's post, so a person keeps one name there whichever version or
+bridge's copy they answer.

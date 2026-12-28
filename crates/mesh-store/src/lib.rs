@@ -15,6 +15,7 @@
 
 use mesh_crypto::Digest;
 use mesh_object::blob::{open_chunk, open_manifest, seal, Manifest, BLOB_SIZE};
+use mesh_object::forum::{Body, Mirror, Removed, Thread, KIND_MIRROR};
 use mesh_object::{Attachment, VerifiedObject};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
@@ -87,6 +88,9 @@ pub struct Entry {
     pub received_ms: u64,
     /// Still in the stem phase: must not be offered or served to anyone.
     pub embargoed: bool,
+    /// A bridge's copy of something from elsewhere: offered after everything
+    /// written on the mesh.
+    pub copied: bool,
 }
 
 /// Local state of an attachment (by manifest ID).
@@ -183,6 +187,27 @@ impl Store {
                 added_ms      INTEGER NOT NULL,
                 last_seen_ms  INTEGER
             );
+            -- Threads and mirrors, by community and source (SPEC.md §13). A row
+            -- outlives a dropped mirror, so it isn't fetched again and replies
+            -- to it can still be placed.
+            CREATE TABLE IF NOT EXISTS forum (
+                id          TEXT PRIMARY KEY,
+                community   TEXT NOT NULL,
+                author      TEXT,
+                source      TEXT,
+                parent      TEXT,
+                updated     INTEGER NOT NULL,
+                created_ms  INTEGER NOT NULL,
+                dropped     INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS forum_community ON forum(community);
+            CREATE INDEX IF NOT EXISTS forum_source ON forum(source);
+            CREATE TABLE IF NOT EXISTS removals (
+                author      TEXT NOT NULL,
+                source      TEXT NOT NULL,
+                created_ms  INTEGER NOT NULL,
+                PRIMARY KEY (author, source)
+            );
             "#,
         )?;
         // v0.1 migration: embargo column added for stem routing.
@@ -230,7 +255,10 @@ impl Store {
     }
 
     fn insert(&self, obj: &VerifiedObject, origin: &Origin, embargo_ms: Option<i64>) -> Result<bool> {
-        if self.has(&obj.id())? {
+        if self.known(&obj.id())? {
+            return Ok(false);
+        }
+        if !self.index_forum(obj)? {
             return Ok(false);
         }
         let path = self.object_path(&obj.id());
@@ -256,6 +284,169 @@ impl Store {
             ],
         )?;
         Ok(inserted == 1)
+    }
+
+    /// Index a thread, mirror or removal, and apply what it replaces. `false`
+    /// if the object is a mirror that's already outdated or removed: only the
+    /// fact that we saw it is kept.
+    fn index_forum(&self, obj: &VerifiedObject) -> Result<bool> {
+        let o = obj.object();
+        let created = o.created_ms as i64;
+        let author = o.author.map(|a| a.id().to_hex());
+        let row = |community: &Digest, source: Option<&str>, updated: u64, dropped: bool| {
+            self.db.execute(
+                "INSERT OR IGNORE INTO forum (id, community, author, source, parent, updated, created_ms, dropped)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    obj.id().to_hex(),
+                    community.to_hex(),
+                    author,
+                    source,
+                    o.parent.map(|p| p.to_hex()),
+                    updated as i64,
+                    created,
+                    dropped
+                ],
+            )
+        };
+        if let Some(t) = Thread::of(o) {
+            row(&t.community, None, 0, false)?;
+        } else if let Some(m) = Mirror::of(o) {
+            let removed: Option<i64> = self
+                .db
+                .query_row(
+                    "SELECT created_ms FROM removals WHERE author = ?1 AND source = ?2",
+                    params![author, m.source],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let mut keep = removed.map_or(true, |at| created > at);
+            if keep {
+                // One version of each copy: the newest by (updated, created, ID).
+                let mine = (m.updated as i64, created, obj.id().to_hex());
+                for (id, updated, at) in self.live_mirrors(author.as_deref(), &m.source)? {
+                    if (updated, at, id.to_hex()) > mine {
+                        keep = false;
+                    } else {
+                        self.drop_object(&id)?;
+                    }
+                }
+            }
+            row(&m.community, Some(&m.source), m.updated, !keep)?;
+            return Ok(keep);
+        } else if let Some(gone) = Removed::of(o) {
+            self.db.execute(
+                "INSERT INTO removals (author, source, created_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(author, source) DO UPDATE SET created_ms = MAX(created_ms, excluded.created_ms)",
+                params![author, gone.source, created],
+            )?;
+            for (id, _, at) in self.live_mirrors(author.as_deref(), &gone.source)? {
+                if at <= created {
+                    self.drop_object(&id)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn live_mirrors(&self, author: Option<&str>, source: &str) -> Result<Vec<(Digest, i64, i64)>> {
+        let mut st = self.db.prepare(
+            "SELECT id, updated, created_ms FROM forum WHERE source = ?2 AND author = ?1 AND dropped = 0",
+        )?;
+        let rows: Vec<(String, i64, i64)> = st
+            .query_map(params![author, source], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows.into_iter()
+            .map(|(h, u, c)| Ok((Digest::from_hex(&h).map_err(|e| StoreError::Corrupt(h.clone(), e.to_string()))?, u, c)))
+            .collect()
+    }
+
+    /// Delete an object's bytes, remembering its ID so it isn't fetched again.
+    fn drop_object(&self, id: &Digest) -> Result<()> {
+        // The index row first: an indexed object always has its bytes.
+        self.db.execute("UPDATE forum SET dropped = 1 WHERE id = ?1", [id.to_hex()])?;
+        self.db.execute("DELETE FROM objects WHERE id = ?1", [id.to_hex()])?;
+        match fs::remove_file(self.object_path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Held now, or held once and dropped (an outdated, removed or evicted
+    /// mirror): either way, not worth asking a peer for.
+    pub fn known(&self, id: &Digest) -> Result<bool> {
+        Ok(self.has(id)?
+            || self
+                .db
+                .query_row("SELECT 1 FROM forum WHERE id = ?1 AND dropped = 1", [id.to_hex()], |_| Ok(()))
+                .optional()?
+                .is_some())
+    }
+
+    /// Live threads and mirrored posts of a community, newest first.
+    pub fn forum_threads(&self, community: &Digest, limit: usize) -> Result<Vec<VerifiedObject>> {
+        self.load_ids(
+            "SELECT id FROM forum WHERE community = ?1 AND parent IS NULL AND dropped = 0
+             ORDER BY created_ms DESC LIMIT ?2",
+            params![community.to_hex(), limit as i64],
+        )
+    }
+
+    /// Every version of the mirror `id`, by any bridge, dropped ones too, as
+    /// (ID, bridge, dropped). Empty if it isn't a mirror.
+    pub fn mirror_versions(&self, id: &Digest) -> Result<Vec<(Digest, Digest, bool)>> {
+        let mut st = self.db.prepare(
+            "SELECT id, author, dropped FROM forum WHERE source = (SELECT source FROM forum WHERE id = ?1)",
+        )?;
+        let rows: Vec<(String, String, bool)> = st
+            .query_map([id.to_hex()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let hex = |h: String| Digest::from_hex(&h).map_err(|e| StoreError::Corrupt(h.clone(), e.to_string()));
+        rows.into_iter().map(|(i, a, d)| Ok((hex(i)?, hex(a)?, d))).collect()
+    }
+
+    /// Where a mirror (even a dropped one) came from, and its parent.
+    pub fn mirror_source(&self, id: &Digest) -> Result<Option<(String, Option<Digest>)>> {
+        Ok(self
+            .db
+            .query_row("SELECT source, parent FROM forum WHERE id = ?1 AND source IS NOT NULL", [id.to_hex()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .optional()?
+            .map(|(s, p)| (s, p.and_then(|p| Digest::from_hex(&p).ok()))))
+    }
+
+    /// IDs of mirrors under `parent` that are gone but may have replies.
+    pub fn dropped_mirrors(&self, parent: &Digest) -> Result<Vec<Digest>> {
+        self.digests("SELECT id FROM forum WHERE parent = ?1 AND dropped = 1 ORDER BY created_ms", [parent.to_hex()])
+    }
+
+    /// Keep mirrors received from others under `budget` bytes, dropping the
+    /// oldest, except those someone here has replied to. Returns bytes freed.
+    pub fn enforce_mirror_budget(&self, budget: u64) -> Result<u64> {
+        let mut st = self.db.prepare(
+            "SELECT o.id, o.size, EXISTS (SELECT 1 FROM objects k WHERE k.parent = o.id AND k.origin = 'local')
+             FROM objects o WHERE o.kind = ?1 AND o.origin <> 'local' ORDER BY o.created_ms",
+        )?;
+        let rows: Vec<(String, i64, bool)> = st
+            .query_map([KIND_MIRROR], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut over = (rows.iter().map(|r| r.1 as u64).sum::<u64>()).saturating_sub(budget);
+        let mut freed = 0;
+        for (h, size, answered) in rows {
+            if over == 0 {
+                break;
+            }
+            if answered {
+                continue;
+            }
+            if let Ok(id) = Digest::from_hex(&h) {
+                self.drop_object(&id)?;
+                freed += size as u64;
+                over = over.saturating_sub(size as u64);
+            }
+        }
+        Ok(freed)
     }
 
     pub fn has(&self, id: &Digest) -> Result<bool> {
@@ -340,7 +531,11 @@ impl Store {
             return Ok(false);
         }
         self.db.execute(
-            "UPDATE objects SET embargo_ms = NULL, seq = (SELECT MAX(seq) + 1 FROM objects) WHERE id = ?1",
+            "UPDATE objects SET embargo_ms = NULL, seq = 1 + MAX(
+                 (SELECT MAX(seq) FROM objects),
+                 -- Higher than the table's if the newest rows were dropped.
+                 (SELECT seq FROM sqlite_sequence WHERE name = 'objects')
+             ) WHERE id = ?1",
             [id.to_hex()],
         )?;
         Ok(true)
@@ -380,9 +575,11 @@ impl Store {
             .collect()
     }
 
-    /// IDs this node is willing to announce to peers.
+    /// IDs this node is willing to announce to peers, copies from elsewhere last.
     pub fn shareable_ids(&self, relay_enabled: bool) -> Result<Vec<Digest>> {
-        Ok(self.entries_since(0)?
+        let mut entries = self.entries_since(0)?;
+        entries.sort_by_key(|e| e.copied);
+        Ok(entries
             .into_iter()
             .filter(|e| Self::is_shareable(&e.origin, e.embargoed, relay_enabled))
             .map(|e| e.id)
@@ -397,7 +594,10 @@ impl Store {
     pub fn entries_since(&self, seq: i64) -> Result<Vec<Entry>> {
         let mut st = self
             .db
-            .prepare("SELECT seq, id, origin, received_ms, embargo_ms IS NOT NULL FROM objects WHERE seq > ?1 ORDER BY seq")?;
+            .prepare(
+                "SELECT seq, id, origin, received_ms, embargo_ms IS NOT NULL, kind = 'mirror'
+                 FROM objects WHERE seq > ?1 ORDER BY seq",
+            )?;
         let rows = st.query_map([seq], row_to_entry)?;
         collect_entries(rows)
     }
@@ -459,8 +659,12 @@ impl Store {
         if t.is_empty() || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(StoreError::NotFound(text.into()));
         }
-        // Short forms omit the algorithm byte; match both spellings.
-        let mut st = self.db.prepare("SELECT id FROM objects WHERE substr(id, 3) LIKE ?1 OR id LIKE ?1 LIMIT 2")?;
+        // Short forms omit the algorithm byte; match both spellings. Old
+        // versions of copies count: someone may have noted their ID.
+        let mut st = self.db.prepare(
+            "SELECT id FROM objects WHERE substr(id, 3) LIKE ?1 OR id LIKE ?1
+             UNION SELECT id FROM forum WHERE substr(id, 3) LIKE ?1 OR id LIKE ?1 LIMIT 2",
+        )?;
         let hits: Vec<String> = st
             .query_map([format!("{t}%")], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
@@ -792,18 +996,18 @@ impl Store {
     }
 }
 
-type EntryRow = (i64, String, String, i64, bool);
+type EntryRow = (i64, String, String, i64, bool, bool);
 
 fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRow> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
 }
 
 fn collect_entries(rows: impl Iterator<Item = rusqlite::Result<EntryRow>>) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
     for row in rows {
-        let (seq, id, origin, received_ms, embargoed) = row?;
+        let (seq, id, origin, received_ms, embargoed, copied) = row?;
         let id = Digest::from_hex(&id).map_err(|e| StoreError::Corrupt(id.clone(), e.to_string()))?;
-        out.push(Entry { seq, id, origin: Origin::from_db(&origin), received_ms: received_ms as u64, embargoed });
+        out.push(Entry { seq, id, origin: Origin::from_db(&origin), received_ms: received_ms as u64, embargoed, copied });
     }
     Ok(out)
 }
@@ -934,6 +1138,99 @@ mod tests {
         assert!(s.attachment_state(&cached.manifest).unwrap().is_none());
         assert_eq!(s.cache_bytes().unwrap(), 0);
         s.verify_attachment(&mine).unwrap();
+    }
+
+    fn mirror(k: &Keypair, source: &str, updated: u64, at: u64, parent: Option<Digest>) -> VerifiedObject {
+        let m = Mirror {
+            source: source.into(),
+            author: "https://a.example/u/sam".into(),
+            published: 1,
+            updated,
+            community: Digest::of(b"c"),
+            title: parent.is_none().then(|| "T".into()),
+            text: format!("v{updated}"),
+        };
+        let mut c = m.content().unwrap();
+        c.created_ms = at;
+        c.parent = parent;
+        create(c, Author::Signed(k)).unwrap()
+    }
+
+    fn removal(k: &Keypair, source: &str, at: u64) -> VerifiedObject {
+        let mut c = Removed { source: source.into() }.content().unwrap();
+        c.created_ms = at;
+        create(c, Author::Signed(k)).unwrap()
+    }
+
+    #[test]
+    fn edits_replace_and_removals_drop_in_any_order() {
+        let (k, other) = (Keypair::generate(), Keypair::generate());
+        let src = "https://a.example/post/1";
+        let (v1, v2) = (mirror(&k, src, 1, 10, None), mirror(&k, src, 2, 20, None));
+        let gone = removal(&k, src, 30);
+        let forged = removal(&other, src, 99);
+        let restored = mirror(&k, src, 2, 40, None);
+        let p = Origin::Peer(other.public().id());
+        let c = Digest::of(b"c");
+        for order in [[&v1, &v2], [&v2, &v1]] {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Store::open(dir.path()).unwrap();
+            for o in order {
+                s.put(o, &p).unwrap();
+            }
+            s.put(&forged, &p).unwrap();
+            let live = s.forum_threads(&c, 9).unwrap();
+            assert_eq!(live.iter().map(|o| o.id()).collect::<Vec<_>>(), [v2.id()]);
+            assert!(!s.has(&v1.id()).unwrap() && s.known(&v1.id()).unwrap(), "never asked for again");
+            assert!(!s.object_path(&v1.id()).exists(), "the old text is off the disk");
+            assert_eq!(s.resolve(&v1.id().short()).unwrap(), v1.id(), "its ID still leads somewhere");
+            assert_eq!(s.mirror_versions(&v2.id()).unwrap().len(), 2);
+            s.put(&gone, &p).unwrap();
+            assert!(s.forum_threads(&c, 9).unwrap().is_empty());
+            assert!(s.put(&restored, &p).unwrap(), "a later copy is a restoration");
+        }
+        // The notice first, the copies after it.
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        s.put(&gone, &p).unwrap();
+        assert!(!s.put(&v1, &p).unwrap() && !s.put(&v2, &p).unwrap());
+        assert!(s.forum_threads(&c, 9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mirrors_come_last_and_have_their_own_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let k = Keypair::generate();
+        let p = Origin::Peer(k.public().id());
+        let ms: Vec<_> = (0..4).map(|i| mirror(&k, &format!("https://a.example/{i}"), 1, 10 + i, None)).collect();
+        for m in &ms {
+            s.put(m, &p).unwrap();
+        }
+        let post = create(Content::post("mine").reply_to(ms[0].id()), Author::Signed(&k)).unwrap();
+        s.put(&post, &Origin::Local).unwrap();
+        assert_eq!(s.shareable_ids(true).unwrap()[0], post.id());
+        let one = ms[0].bytes().len() as u64;
+        assert_eq!(s.enforce_mirror_budget(one * 4).unwrap(), 0);
+        s.enforce_mirror_budget(one * 2).unwrap();
+        let left: Vec<bool> = ms.iter().map(|m| s.has(&m.id()).unwrap()).collect();
+        assert_eq!(left, [true, false, false, true], "oldest first, but not one answered here");
+        assert!(s.has(&post.id()).unwrap());
+    }
+
+    #[test]
+    fn dropping_the_newest_row_does_not_hide_a_quiet_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let k = Keypair::generate();
+        let anon = create(Content::post("anon"), Author::Ownerless).unwrap();
+        s.put_stem(&anon, false).unwrap();
+        s.put(&mirror(&k, "https://a.example/1", 1, 5, None), &Origin::Import).unwrap();
+        let announced = s.max_seq().unwrap();
+        s.put(&removal(&k, "https://a.example/1", 6), &Origin::Import).unwrap();
+        let announced = announced.max(s.max_seq().unwrap());
+        s.make_public_quietly(&anon.id()).unwrap();
+        assert!(s.entries_since(announced).unwrap().iter().any(|e| e.id == anon.id()));
     }
 
     #[test]

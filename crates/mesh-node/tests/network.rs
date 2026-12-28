@@ -102,6 +102,39 @@ async fn objects_published_before_connecting_are_synced() {
 }
 
 #[tokio::test]
+async fn a_removed_copy_is_not_fetched_back() {
+    use mesh_object::forum::{Body, Mirror, Removed};
+    let source = "https://pie.example/post/1".to_string();
+    let mirror = Mirror {
+        source: source.clone(),
+        author: "https://pie.example/u/sam".into(),
+        published: 1,
+        updated: 1,
+        community: Digest::of(b"c"),
+        title: Some("T".into()),
+        text: "x".into(),
+    };
+    let mut b = TestNode::start(true, &[]).await;
+    let bridge = TestNode::start(true, &[&b]).await;
+    b.wait_connected(1).await;
+    let copy = bridge.publish(mirror.content().unwrap());
+    let held = b.expect_object(copy).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notice = bridge.publish(Removed { source }.content().unwrap());
+    b.expect_object(notice).await;
+    assert!(!b.node.with_store(|s| s.has(&copy).unwrap()));
+
+    // Someone who was away still has the copy, and nobody has told them.
+    let mut away = TestNode::start(true, &[&b]).await;
+    away.node.publish(&held).unwrap();
+    away.expect_object(notice).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for n in [&b, &away] {
+        assert!(!n.node.with_store(|s| s.has(&copy).unwrap()));
+    }
+}
+
+#[tokio::test]
 async fn milestone2_three_nodes_and_reply_path() {
     // A <-> B <-> C, A and C never connect directly.
     let mut b = TestNode::start(true, &[]).await;
